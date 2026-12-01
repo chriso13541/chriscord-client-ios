@@ -61,6 +61,11 @@ struct ServerListView: View {
                 case .channel(let board): ChatView(board: board)
                 }
             }
+            .onChange(of: store.navigateRequest) { _, target in
+                guard let target, let domain = store.connectedDomain else { return }
+                store.navigateRequest = nil
+                path = [.server(domain), .channel(target)]
+            }
             .sheet(isPresented: $adding) {
                 AddServerSheet { domain in path = [.server(domain)] }
             }

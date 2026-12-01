@@ -282,6 +282,40 @@ func TestIntegration(t *testing.T) {
 		aliceEv.wait(t, "reaction", func(p string) bool { return strings.Contains(p, "c:"+em.ID) })
 	}
 
+	// Search: decrypted and matched on the phone.
+	if err := phone.Send(boardID, "Searchable Crème brûlée "+suffix, ""); err != nil {
+		t.Fatal(err)
+	}
+	phoneEv.wait(t, "message", func(p string) bool { return strings.Contains(p, "brûlée "+suffix) })
+	searchAll := func(text, has string) string {
+		id, err := phone.StartSearch(text, "", has, boardID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := ""
+		for i := 0; i < 50; i++ {
+			page, err := phone.SearchMore(id, 25)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all += page
+			if strings.Contains(page, `"done":true`) {
+				return all
+			}
+		}
+		t.Fatal("search never finished")
+		return ""
+	}
+	if got := searchAll("creme brulee "+suffix, ""); !strings.Contains(got, "Crème brûlée "+suffix) {
+		t.Fatalf("search didn't find it: %.400s", got)
+	}
+	if got := searchAll(`"brulee creme" `+suffix, ""); strings.Contains(got, "Crème brûlée "+suffix) {
+		t.Fatal("a phrase in the wrong order matched")
+	}
+	if got := searchAll("", "image"); !strings.Contains(got, "IMG_0001.jpg") {
+		t.Fatalf("has:image didn't find the picture: %.300s", got)
+	}
+
 	// A channel's own member list includes everyone in it.
 	if mem, err := phone.BoardMembers(boardID); err != nil || !strings.Contains(mem, phone.Username()) || !strings.Contains(mem, alice.Username()) {
 		t.Fatalf("board members: %s %v", mem, err)

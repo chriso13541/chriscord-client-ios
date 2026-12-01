@@ -82,10 +82,17 @@ Works:
   - The desktop's right-click actions: reply, copy text or link, pin, edit, delete, and open/copy/save for media. Delete asks you to tap twice.
   - Drag down or tap outside to close.
 - Tap a reaction to add or remove yours.
-- Tap the channel name (or the people button) for its members, like the desktop's member panel. It slides up from the bottom and swipes away.
+- Search (the magnifying glass at the top of a channel), like the desktop:
+  - The server narrows things down by what it can see (channel, sender, attachments). The phone decrypts and matches the words itself, so your search never leaves the phone.
+  - Words match whole and ignore case and accents, and `"quoted phrases"` match as a unit.
+  - Filters: this channel or everywhere, from someone, and has images, videos, files or links.
+  - Results show as they're found, with progress. Tapping one opens its channel (jumping to the exact message comes later).
+- The chat screen uses Chriscord's own header (back, channel name, search) instead of iOS's glass bar. Swipe from the left edge still goes back.
+- Tap the channel name for its members, like the desktop's member panel. It slides up from the bottom and swipes away.
   - Online people are grouped under their "shown separately" role, with offline people below.
   - It shows role colours, BOT tags, the owner's crown, status dots and what people are playing.
   - A private channel lists only the people who can see it.
+  - Swipe it down or tap ✕ to close.
 - Custom server emoji and stickers:
   - Emoji show inline in messages, and messages made only of emoji show large and animated, like the desktop.
   - Custom reactions show their picture, and stickers show big.

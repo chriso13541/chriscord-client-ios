@@ -96,6 +96,8 @@ final class ChatStore {
     var actionTarget: Message?
     /// Asks that message's row to open its media viewer (from the menu).
     var openMediaRequest: String?
+    /// Asks the server screen to open this channel (from a search result).
+    var navigateRequest: Board?
 
     /// Reactions you've used lately, newest first (the menu's quick row).
     var recentReactions: [String] = UserDefaults.standard.stringArray(forKey: "recentReactions")

@@ -4,7 +4,7 @@ import SwiftUI
 /// grouped under their "shown separately" role (most senior first) or
 /// "Online", then everyone offline. Role colours, BOT tags, the owner's
 /// crown, status dots and what people are playing. Slides up from the
-/// bottom; swipe it down or tap Done.
+/// bottom; swipe it down or tap ✕.
 struct MembersSheet: View {
     let board: Board
     @Environment(ChatStore.self) private var store
@@ -41,7 +41,9 @@ struct MembersSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            SheetHeader(title: board.isPrivate ? "Members of #\(board.name)" : "Members",
+                        subtitle: "\(everyone.filter { store.isOnline($0) }.count) online · \(everyone.count) total") { dismiss() }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(sections.enumerated()), id: \.offset) { i, section in
@@ -68,15 +70,8 @@ struct MembersSheet: View {
                 .animation(.easeInOut(duration: 0.2), value: store.members.online)
             }
             .overlay { if !loaded { ProgressView() } }
-            .background(p.bgDark)
-            .navigationTitle(board.isPrivate ? "Members of #\(board.name)" : "Members")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(p.bgDark, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
         }
+        .background(p.bgDark)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(p.bgDark)

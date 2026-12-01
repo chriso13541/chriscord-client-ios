@@ -72,6 +72,7 @@ type Client struct {
 	files   fileRegistry
 	stream  streamServer
 	uploads pendingUploads
+	search  searchState
 
 	cloudServer    string
 	approvalCancel chan struct{}
@@ -260,13 +261,17 @@ func doReq(ctx context.Context, method, full, token string, body, out interface{
 
 // call makes an authenticated request to the connected server.
 func (c *Client) call(method, path string, body, out interface{}) error {
+	return c.callCtx(context.Background(), method, path, body, out)
+}
+
+func (c *Client) callCtx(ctx context.Context, method, path string, body, out interface{}) error {
 	c.mu.Lock()
 	domain, token := c.domain, c.token
 	c.mu.Unlock()
 	if domain == "" {
 		return errors.New("not connected")
 	}
-	return doReq(context.Background(), method, normaliseHTTP(domain)+path, token, body, out)
+	return doReq(ctx, method, normaliseHTTP(domain)+path, token, body, out)
 }
 
 // ── Finding and joining servers ───────────────────────────────────────────

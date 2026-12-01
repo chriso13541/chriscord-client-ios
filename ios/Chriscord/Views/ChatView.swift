@@ -16,6 +16,8 @@ struct ChatView: View {
     @State private var sharing: ShareItem?
     @State private var pickingEmoji = false
     @State private var showingMembers = false
+    @State private var searching = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,31 +25,11 @@ struct ChatView: View {
             composer
         }
         .background(ThemeBackground(kind: .chat))
-        .toolbarBackground(store.palette.bgDark.opacity(0.92), for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .navigationTitle("#\(board.name)")
-        .toolbar {
-            // Tap the channel name (or the people button) for its members.
-            ToolbarItem(placement: .principal) {
-                Button { showingMembers = true } label: {
-                    HStack(spacing: 4) {
-                        Text("#\(board.name)").font(.headline).foregroundStyle(store.palette.textStrong)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(store.palette.textMuted)
-                    }
-                }
-                .accessibilityLabel("#\(board.name), show members")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showingMembers = true } label: {
-                    Image(systemName: "person.2.fill").foregroundStyle(store.palette.text)
-                }
-                .accessibilityLabel("Members")
-            }
-        }
+        // Chriscord's own header instead of iOS's glass bar.
+        .safeAreaInset(edge: .top, spacing: 0) { header }
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showingMembers) { MembersSheet(board: board) }
-        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $searching) { SearchView(board: board) }
         .overlay {
             if let target = store.actionTarget {
                 MessageActionsOverlay(
@@ -71,6 +53,37 @@ struct ChatView: View {
         }
         .onAppear { store.open(board) }
         .onDisappear { store.close(board) }
+    }
+
+    // MARK: Header
+
+    /// Back, the channel name (tap: its members, like Discord), search.
+    private var header: some View {
+        HStack(spacing: 10) {
+            CircleButton(icon: "chevron.left", label: "Back") { dismiss() }
+            Spacer(minLength: 0)
+            Button { showingMembers = true } label: {
+                HStack(spacing: 4) {
+                    Text("#").foregroundStyle(store.palette.textMuted)
+                    Text(board.name).foregroundStyle(store.palette.textStrong).lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(store.palette.textMuted)
+                }
+                .font(.headline)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(ChromePressStyle())
+            .accessibilityLabel("#\(board.name), show members")
+            Spacer(minLength: 0)
+            CircleButton(icon: "magnifyingglass", label: "Search") { searching = true }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(store.palette.bgDark.opacity(store.appearance.image == nil ? 1 : 0.9).ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) { Rectangle().fill(store.palette.border).frame(height: 1) }
     }
 
     // MARK: Messages
