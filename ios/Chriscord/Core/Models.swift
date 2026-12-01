@@ -178,6 +178,32 @@ struct CloudApproval: Codable {
     }
 }
 
+/// Who's on the server, from its "users" message: who's online and their
+/// status, everyone, the owner, nicknames, bots and what people are playing.
+struct MembersInfo: Codable {
+    struct Activity: Codable { var name: String }
+    var online: [String] = []
+    var all: [String] = []
+    var statuses: [String: String]? = nil
+    var owner: String? = nil
+    var nicknames: [String: String]? = nil
+    var globalNicknames: [String: String]? = nil
+    var bots: [String]? = nil
+    var activities: [String: Activity]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case online, all, statuses, owner, nicknames, bots, activities
+        case globalNicknames = "global_nicknames"
+    }
+}
+
+/// A role "shown separately" in the member list.
+struct HoistRole: Hashable {
+    var id: String
+    var name: String
+    var position: Double
+}
+
 /// A server's own emoji. In messages: <:name:id> (<a:name:id> animated);
 /// as a reaction: "c:<id>".
 struct CustomEmoji: Codable, Identifiable, Hashable {

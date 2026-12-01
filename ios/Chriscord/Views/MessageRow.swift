@@ -86,9 +86,10 @@ struct MessageRow: View {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(message.displayName)
+            Text(message.displayName == message.username ? store.displayName(message.username) : message.displayName)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(store.nameColors[message.username] ?? p.textStrong)
+            if store.members.bots?.contains(message.username) == true { BotBadge() }
             Text(message.date, format: Self.timeFormat(for: message.date))
                 .font(.caption2)
                 .foregroundStyle(p.textMuted)

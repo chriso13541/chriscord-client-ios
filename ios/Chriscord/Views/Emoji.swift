@@ -196,7 +196,8 @@ struct MessageContentView: View {
                 textView(inline)
                     .font(.body)
                     .foregroundStyle(store.palette.text)
-                    .textSelection(.enabled)
+                    // Not selectable: holding a message opens its menu
+                    // (which has Copy Text), not a text selection.
                     .id(loadedTick) // redraw once emoji pictures arrive
             }
             ForEach(Array(stickers.enumerated()), id: \.offset) { _, s in

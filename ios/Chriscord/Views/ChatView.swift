@@ -15,6 +15,7 @@ struct ChatView: View {
     @State private var editing: Message?
     @State private var sharing: ShareItem?
     @State private var pickingEmoji = false
+    @State private var showingMembers = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -25,6 +26,27 @@ struct ChatView: View {
         .toolbarBackground(store.palette.bgDark.opacity(0.92), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .navigationTitle("#\(board.name)")
+        .toolbar {
+            // Tap the channel name (or the people button) for its members.
+            ToolbarItem(placement: .principal) {
+                Button { showingMembers = true } label: {
+                    HStack(spacing: 4) {
+                        Text("#\(board.name)").font(.headline).foregroundStyle(store.palette.textStrong)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(store.palette.textMuted)
+                    }
+                }
+                .accessibilityLabel("#\(board.name), show members")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showingMembers = true } label: {
+                    Image(systemName: "person.2.fill").foregroundStyle(store.palette.text)
+                }
+                .accessibilityLabel("Members")
+            }
+        }
+        .sheet(isPresented: $showingMembers) { MembersSheet(board: board) }
         .navigationBarTitleDisplayMode(.inline)
         .overlay {
             if let target = store.actionTarget {

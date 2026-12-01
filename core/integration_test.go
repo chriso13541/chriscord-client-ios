@@ -154,6 +154,15 @@ func TestIntegration(t *testing.T) {
 	}
 	t.Logf("rooms: %s", roomsJSON)
 
+	// Members: the users event carries statuses and names; a channel's
+	// own member list includes everyone in it.
+	users := phoneEv.wait(t, "users", func(p string) bool { return strings.Contains(p, alice.Username()) })
+	for _, want := range []string{`"statuses":`, `"owner":`, `"all":`} {
+		if !strings.Contains(users, want) {
+			t.Fatalf("users event lacks %s: %.300s", want, users)
+		}
+	}
+
 	time.Sleep(500 * time.Millisecond) // both have published their keys
 	phone.e2.ensurePublished()
 	alice.e2.ensurePublished()
@@ -271,6 +280,11 @@ func TestIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		aliceEv.wait(t, "reaction", func(p string) bool { return strings.Contains(p, "c:"+em.ID) })
+	}
+
+	// A channel's own member list includes everyone in it.
+	if mem, err := phone.BoardMembers(boardID); err != nil || !strings.Contains(mem, phone.Username()) || !strings.Contains(mem, alice.Username()) {
+		t.Fatalf("board members: %s %v", mem, err)
 	}
 
 	// The long-press actions on the phone's own message.

@@ -137,3 +137,19 @@ func (c *Client) ServerIcon(domain string) ([]byte, error) {
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
+
+// BoardMembers lists who can see a channel (JSON array of usernames) — for
+// a private channel's member list. Comes from the channel's key list,
+// which the server limits to people with access.
+func (c *Client) BoardMembers(boardID string) (string, error) {
+	bk, err := c.e2.fetch(boardID)
+	if err != nil {
+		return "", err
+	}
+	names := make([]string, 0, len(bk.members))
+	for _, m := range bk.members {
+		names = append(names, m.Username)
+	}
+	b, _ := json.Marshal(names)
+	return string(b), nil
+}

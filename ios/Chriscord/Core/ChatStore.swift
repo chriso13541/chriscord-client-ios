@@ -83,6 +83,11 @@ final class ChatStore {
     var serverAppearance: Appearance?
     var serverBanner: UIImage?
 
+    /// Who's on the server (the members sheet), and each person's highest
+    /// "shown separately" role.
+    var members = MembersInfo()
+    var hoistRoles: [String: HoistRole] = [:]
+
     // The server's custom emoji and stickers (by lowercase id).
     var customEmojis: [String: CustomEmoji] = [:]
     var stickers: [String: CustomSticker] = [:]
@@ -317,6 +322,14 @@ final class ChatStore {
             }
         }
         nameColors = colors
+        var hoist: [String: HoistRole] = [:]
+        for (user, ids) in members {
+            if let r = roles.first(where: { ids.contains(($0["id"] as? String) ?? "") && (($0["hoist"] as? Bool) ?? false) }) {
+                hoist[user] = HoistRole(id: (r["id"] as? String) ?? "", name: (r["name"] as? String) ?? "",
+                                        position: (r["position"] as? Double) ?? 0)
+            }
+        }
+        hoistRoles = hoist
         let version = (d["permissions_version"] as? Double).map(Int.init) ?? 0
         var perms = (d["my_permissions"] as? Double).map(Int.init) ?? Perm.defaults
         perms |= version < 2 ? Perm.legacyFree : (version < 3 ? Perm.listen : 0)
@@ -325,6 +338,32 @@ final class ChatStore {
     }
 
     func can(_ p: Int) -> Bool { myPermissions & p == p }
+
+    // MARK: - Members
+
+    /// What to call someone: this server's nickname, else their profile's,
+    /// else their username (like the desktop).
+    func displayName(_ user: String) -> String {
+        if let n = members.nicknames?[user], !n.isEmpty { return n }
+        if let n = members.globalNicknames?[user], !n.isEmpty { return n }
+        return user
+    }
+
+    func isOnline(_ user: String) -> Bool { members.online.contains(user) }
+
+    /// "online", "idle", "dnd" — or "offline".
+    func status(_ user: String) -> String {
+        guard isOnline(user) else { return "offline" }
+        return members.statuses?[user] ?? "online"
+    }
+
+    /// Who can see a private channel (nil: everyone on the server can).
+    func channelMembers(_ board: Board) async -> [String]? {
+        guard board.isPrivate else { return nil }
+        let core = self.core, id = board.id
+        guard let json = try? await background({ try goCall { core.c.boardMembers(id, error: $0) } }) else { return nil }
+        return [String].decode(json)
+    }
 
     // MARK: - Custom emoji
 
@@ -523,6 +562,8 @@ final class ChatStore {
         customEmojis = [:]
         stickers = [:]
         actionTarget = nil
+        members = MembersInfo()
+        hoistRoles = [:]
         rooms = []
         currentBoard = nil
         messages = []
@@ -750,6 +791,8 @@ final class ChatStore {
             guard let d = DeleteEvent.decode(payload) else { return }
             withAnimation(.easeOut(duration: 0.2)) { messages.removeAll { $0.id == d.id } }
             if actionTarget?.id == d.id { actionTarget = nil }
+        case "users":
+            if let m = MembersInfo.decode(payload) { members = m }
         case "typing":
             guard let t = TypingEvent.decode(payload), t.username != username else { return }
             typingTimers[t.username]?.cancel()

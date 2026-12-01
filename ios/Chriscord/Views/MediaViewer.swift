@@ -45,6 +45,9 @@ struct MediaViewer: View {
 
             if chrome { header.transition(.opacity) }
         }
+        // "Saved to Photos" and friends, shown here too (the app's own
+        // banner is behind this full-screen view).
+        .overlay(alignment: .bottom) { NoticeBanner().padding(.bottom, 30) }
         .statusBarHidden(!chrome)
         .interactiveDismissDisabled(zoomed)
         .navigationTransition(.zoom(sourceID: current.id ?? "", in: namespace))

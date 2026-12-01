@@ -37,7 +37,7 @@ import (
 //	edit          {"id","board_id","content","e2ee"}
 //	delete        {"id","board_id"}
 //	typing        {"username","typing"}
-//	users         {"online":[...], "all":[...]}
+//	users         {"online","all","statuses","owner","nicknames","global_nicknames","bots","activities"}
 //	keys          {"board_id"}          keys arrived; history will be resent
 //	denied        {"message"}
 //	kicked        {"banned","reason"}
@@ -613,16 +613,23 @@ type serverMsg struct {
 	Messages []wireMessage   `json:"messages"`
 	Online   []string        `json:"online"`
 	All      []string        `json:"all"`
-	ID       string          `json:"id"`
-	Content  string          `json:"content"`
-	Username string          `json:"username"`
-	Typing   bool            `json:"typing"`
-	Message  string          `json:"message"`
-	Banned   bool            `json:"banned"`
-	Reason   string          `json:"reason"`
-	Emoji    string          `json:"emoji"`
-	On       bool            `json:"on"`
-	Pinned   bool            `json:"pinned"`
+	// On "users": everyone's status, the owner, names, bots, what they're playing.
+	Presence        map[string]string          `json:"presence"`
+	Owner           string                     `json:"owner"`
+	Nicknames       map[string]string          `json:"nicknames"`
+	GlobalNicknames map[string]string          `json:"global_nicknames"`
+	Bots            map[string]json.RawMessage `json:"bots"`
+	Activities      map[string]json.RawMessage `json:"activities"`
+	ID              string                     `json:"id"`
+	Content         string                     `json:"content"`
+	Username        string                     `json:"username"`
+	Typing          bool                       `json:"typing"`
+	Message         string                     `json:"message"`
+	Banned          bool                       `json:"banned"`
+	Reason          string                     `json:"reason"`
+	Emoji           string                     `json:"emoji"`
+	On              bool                       `json:"on"`
+	Pinned          bool                       `json:"pinned"`
 }
 
 func (c *Client) reader(conn *websocket.Conn) {
@@ -691,7 +698,14 @@ func (c *Client) reader(conn *websocket.Conn) {
 		case "typing":
 			c.emit("typing", map[string]interface{}{"username": m.Username, "typing": m.Typing})
 		case "users":
-			c.emit("users", map[string]interface{}{"online": m.Online, "all": m.All})
+			bots := make([]string, 0, len(m.Bots))
+			for u := range m.Bots {
+				bots = append(bots, u)
+			}
+			c.emit("users", map[string]interface{}{
+				"online": m.Online, "all": m.All, "statuses": m.Presence, "owner": m.Owner,
+				"nicknames": m.Nicknames, "global_nicknames": m.GlobalNicknames, "bots": bots, "activities": m.Activities,
+			})
 		case "e2ee_changed":
 			c.e2.changed()
 		case "roles_updated":
