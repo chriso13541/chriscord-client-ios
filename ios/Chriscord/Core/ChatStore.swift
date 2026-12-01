@@ -83,6 +83,19 @@ final class ChatStore {
     var serverAppearance: Appearance?
     var serverBanner: UIImage?
 
+    // The server's custom emoji and stickers (by lowercase id).
+    var customEmojis: [String: CustomEmoji] = [:]
+    var stickers: [String: CustomSticker] = [:]
+
+    /// The message the long-press menu is open for.
+    var actionTarget: Message?
+    /// Asks that message's row to open its media viewer (from the menu).
+    var openMediaRequest: String?
+
+    /// Reactions you've used lately, newest first (the menu's quick row).
+    var recentReactions: [String] = UserDefaults.standard.stringArray(forKey: "recentReactions")
+        ?? ["👍", "❤️", "😂", "😮", "😢", "🔥"]
+
     /// Attachments being prepared/uploaded for the next message (the strip
     /// above the message box).
     var pending: [PendingAttachment] = []
@@ -313,9 +326,64 @@ final class ChatStore {
 
     func can(_ p: Int) -> Bool { myPermissions & p == p }
 
+    // MARK: - Custom emoji
+
+    func loadEmojis() async {
+        let core = self.core
+        if let json = try? await background({ try goCall { core.c.emojis($0) } }),
+           let list = [CustomEmoji].decode(json) {
+            customEmojis = Dictionary(list.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+        }
+        if let json = try? await background({ try goCall { core.c.stickers($0) } }),
+           let list = [CustomSticker].decode(json) {
+            stickers = Dictionary(list.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+        }
+    }
+
+    /// The ones offered for picking (hidden ones only show where used).
+    var pickableEmojis: [CustomEmoji] {
+        customEmojis.values.filter { !$0.hidden }.sorted { $0.name.lowercased() < $1.name.lowercased() }
+    }
+
+    /// ":name:" you typed → the emoji's token, like the desktop does on send.
+    func typedToTokens(_ text: String) -> String {
+        let byName = Dictionary(pickableEmojis.map { ($0.name.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+        guard !byName.isEmpty,
+              let re = try? NSRegularExpression(pattern: "(?<![\\w<]):([A-Za-z0-9_]{2,32}):(?!\\w)") else { return text }
+        let ns = text as NSString
+        var out = text
+        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let name = ns.substring(with: m.range(at: 1)).lowercased()
+            if let e = byName[name], let r = Range(m.range, in: out) { out.replaceSubrange(r, with: e.token) }
+        }
+        return out
+    }
+
+    /// Tokens → ":name:" for editing, when typing that name gives the same emoji back.
+    func tokensToTyped(_ text: String) -> String {
+        let byName = Dictionary(pickableEmojis.map { ($0.name.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+        return ContentPart.parse(text).map {
+            switch $0 {
+            case .text(let t): return t
+            case .emoji(let n, let id):
+                if let e = byName[n.lowercased()], e.id.lowercased() == id { return ":\(e.name):" }
+                return "<\(customEmojis[id]?.animated == true ? "a" : ""):\(n):\(id)>"
+            case .sticker(let n, let id): return "<s:\(n):\(id)>"
+            }
+        }.joined()
+    }
+
+    func noteReactionUsed(_ emoji: String) {
+        var r = recentReactions.filter { $0 != emoji }
+        r.insert(emoji, at: 0)
+        recentReactions = Array(r.prefix(6))
+        UserDefaults.standard.set(recentReactions, forKey: "recentReactions")
+    }
+
     // MARK: - Message actions (the long-press menu)
 
     func edit(_ m: Message, to text: String) async -> Bool {
+        let text = typedToTokens(text)
         let core = self.core, id = m.id
         do {
             try await background { try core.c.editMessage(id, text: text) }
@@ -335,8 +403,28 @@ final class ChatStore {
 
     func toggleReaction(_ m: Message, _ emoji: String) async {
         let mine = m.reactions?.first { $0.emoji == emoji }?.users?.contains(username) ?? false
+        if !mine { noteReactionUsed(emoji) }
         let core = self.core, id = m.id
         do { try await background { try core.c.react(id, emoji: emoji, on: !mine) } } catch { notice = error.localizedDescription }
+    }
+
+    func copyImage(_ att: Attachment) async {
+        guard let url = try? await fileURL(for: att), let img = UIImage(contentsOfFile: url.path) else {
+            notice = "Couldn't copy that picture"
+            return
+        }
+        UIPasteboard.general.image = img
+        notice = "Picture copied"
+    }
+
+    func saveToPhotos(_ att: Attachment) async {
+        do {
+            let url = try await fileURL(for: att)
+            try await MediaSaver.saveToPhotos(url, isVideo: att.isVideo)
+            notice = att.isVideo ? "Video saved to Photos" : "Picture saved to Photos"
+        } catch {
+            notice = "Couldn't save: \(error.localizedDescription)"
+        }
     }
 
     func messageLink(_ m: Message) -> String {
@@ -376,6 +464,7 @@ final class ChatStore {
         refreshLook()
         Task { await loadServerLook() }
         Task { await loadRoles() }
+        Task { await loadEmojis() }
         try await loadRooms()
     }
 
@@ -395,6 +484,7 @@ final class ChatStore {
         refreshLook()
         Task { await loadServerLook() }
         Task { await loadRoles() }
+        Task { await loadEmojis() }
         try await loadRooms()
     }
 
@@ -430,6 +520,9 @@ final class ChatStore {
         serverBanner = nil
         nameColors = [:]
         myPermissions = Perm.defaults
+        customEmojis = [:]
+        stickers = [:]
+        actionTarget = nil
         rooms = []
         currentBoard = nil
         messages = []
@@ -485,6 +578,7 @@ final class ChatStore {
         guard let board = currentBoard else { return false }
         let core = self.core
         let boardID = board.id, reply = replyTo ?? ""
+        let text = typedToTokens(text)
         let ids = pending.filter { $0.state == .done }.map(\.id)
         let json = (try? String(data: JSONEncoder().encode(ids), encoding: .utf8)) ?? "[]"
         do {
@@ -641,7 +735,11 @@ final class ChatStore {
             reachedTop = h.messages.count < 50
         case "message":
             guard let m = Message.decode(payload), m.boardID == currentBoard?.id else { return }
-            if let i = messages.firstIndex(where: { $0.id == m.id }) { messages[i] = m } else { messages.append(m) }
+            if let i = messages.firstIndex(where: { $0.id == m.id }) {
+                messages[i] = m
+            } else {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { messages.append(m) }
+            }
             typingUsers.remove(m.username)
         case "edit":
             guard let e = EditEvent.decode(payload), let i = messages.firstIndex(where: { $0.id == e.id }) else { return }
@@ -650,7 +748,8 @@ final class ChatStore {
             messages[i].edited = true
         case "delete":
             guard let d = DeleteEvent.decode(payload) else { return }
-            messages.removeAll { $0.id == d.id }
+            withAnimation(.easeOut(duration: 0.2)) { messages.removeAll { $0.id == d.id } }
+            if actionTarget?.id == d.id { actionTarget = nil }
         case "typing":
             guard let t = TypingEvent.decode(payload), t.username != username else { return }
             typingTimers[t.username]?.cancel()
@@ -686,7 +785,7 @@ final class ChatStore {
             } else if on {
                 list.append(Reaction(emoji: emoji, count: 1, users: [user]))
             }
-            messages[i].reactions = list
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.7)) { messages[i].reactions = list }
         case "upload_progress":
             guard let d = payload.data(using: .utf8),
                   let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
@@ -697,11 +796,15 @@ final class ChatStore {
             guard let d = payload.data(using: .utf8),
                   let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
                   let id = r["id"] as? String, let i = messages.firstIndex(where: { $0.id == id }) else { return }
-            messages[i].pinned = (r["pinned"] as? Bool) ?? false
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                messages[i].pinned = (r["pinned"] as? Bool) ?? false
+            }
         case "roles":
             Task { await loadRoles() }
         case "server_updated":
             Task { await loadServerLook() }
+        case "emojis", "stickers":
+            Task { await loadEmojis() }
         case "cloud_approval":
             let a = CloudApproval.decode(payload)
             cloudApproval = (a?.email == nil) ? nil : a

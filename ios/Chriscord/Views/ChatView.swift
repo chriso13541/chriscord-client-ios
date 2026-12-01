@@ -12,6 +12,9 @@ struct ChatView: View {
     /// and froze the app).
     @State private var userScrolled = false
     @State private var attaching = false
+    @State private var editing: Message?
+    @State private var sharing: ShareItem?
+    @State private var pickingEmoji = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,6 +26,27 @@ struct ChatView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .navigationTitle("#\(board.name)")
         .navigationBarTitleDisplayMode(.inline)
+        .overlay {
+            if let target = store.actionTarget {
+                MessageActionsOverlay(
+                    message: target,
+                    onReply: { replyingTo = $0; composerFocused = true },
+                    onEdit: { editing = $0 },
+                    onShare: { sharing = ShareItem(url: $0) })
+                .id(target.id)
+            }
+        }
+        .sheet(item: $editing) { EditMessageSheet(message: $0) }
+        .sheet(item: $sharing) { ActivityView(items: [$0.url]) }
+        .sheet(isPresented: $pickingEmoji) {
+            EmojiPicker { e in
+                if e.hasPrefix("c:"), let em = store.customEmojis[String(e.dropFirst(2)).lowercased()] {
+                    draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + ":\(em.name): "
+                } else {
+                    draft += e
+                }
+            }
+        }
         .onAppear { store.open(board) }
         .onDisappear { store.close(board) }
     }
@@ -104,8 +128,18 @@ struct ChatView: View {
                 }
                 TextField("Message #\(board.name)", text: $draft, axis: .vertical)
                     .lineLimit(1...6)
-                    .padding(.horizontal, 14)
+                    .padding(.leading, 14)
+                    .padding(.trailing, 40)
                     .padding(.vertical, 9)
+                    .overlay(alignment: .bottomTrailing) {
+                        Button { pickingEmoji = true } label: {
+                            Image(systemName: "face.smiling")
+                                .font(.system(size: 19))
+                                .foregroundStyle(store.palette.textMuted)
+                                .frame(width: 36, height: 36)
+                        }
+                        .accessibilityLabel("Emoji")
+                    }
                     .background(store.palette.bgMid, in: RoundedRectangle(cornerRadius: 20))
                     .foregroundStyle(store.palette.text)
                     .focused($composerFocused)

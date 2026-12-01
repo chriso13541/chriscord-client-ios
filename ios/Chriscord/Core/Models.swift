@@ -178,6 +178,62 @@ struct CloudApproval: Codable {
     }
 }
 
+/// A server's own emoji. In messages: <:name:id> (<a:name:id> animated);
+/// as a reaction: "c:<id>".
+struct CustomEmoji: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var animated: Bool
+    var hidden: Bool
+    var token: String { "<\(animated ? "a" : ""):\(name):\(id)>" }
+}
+
+/// A server sticker: a message whose text is <s:name:id>.
+struct CustomSticker: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var animated: Bool?
+    var hidden: Bool?
+}
+
+/// A piece of a message's text: words, a custom emoji, or a sticker.
+enum ContentPart: Hashable {
+    case text(String)
+    case emoji(name: String, id: String)
+    case sticker(name: String, id: String)
+
+    private static let re = try! NSRegularExpression(
+        pattern: "<(a?):([A-Za-z0-9_]{2,32}):([0-9a-fA-F-]{36})>|<s:([^<>:\\n]{1,64}):([0-9a-fA-F-]{36})>")
+
+    static func parse(_ s: String) -> [ContentPart] {
+        let ns = s as NSString
+        var out: [ContentPart] = []
+        var last = 0
+        for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            if m.range.location > last { out.append(.text(ns.substring(with: NSRange(location: last, length: m.range.location - last)))) }
+            if m.range(at: 2).location != NSNotFound {
+                out.append(.emoji(name: ns.substring(with: m.range(at: 2)), id: ns.substring(with: m.range(at: 3)).lowercased()))
+            } else {
+                out.append(.sticker(name: ns.substring(with: m.range(at: 4)), id: ns.substring(with: m.range(at: 5)).lowercased()))
+            }
+            last = m.range.location + m.range.length
+        }
+        if last < ns.length { out.append(.text(ns.substring(from: last))) }
+        return out
+    }
+
+    /// Tokens shown as :name: (for one-line previews and editing).
+    static func plain(_ s: String) -> String {
+        parse(s).map {
+            switch $0 {
+            case .text(let t): return t
+            case .emoji(let n, _): return ":\(n):"
+            case .sticker(let n, _): return "[\(n)]"
+            }
+        }.joined()
+    }
+}
+
 /// An attachment on its way into the next message.
 struct PendingAttachment: Identifiable, Equatable {
     enum State: Equatable {

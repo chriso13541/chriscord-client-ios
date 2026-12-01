@@ -10,10 +10,8 @@ struct MessageRow: View {
     @Environment(ChatStore.self) private var store
     @Namespace private var mediaNS
     @State private var viewer: ViewerStart?
-    @State private var editing = false
-    @State private var confirmDelete = false
-    @State private var share: ShareItem?
     @State private var preview: URL?
+    @State private var pressing = false
 
     private var media: [Attachment] { message.attachments.filter(\.isMedia) }
     private var files: [Attachment] { message.attachments.filter { !$0.isMedia } }
@@ -31,13 +29,11 @@ struct MessageRow: View {
         .fullScreenCover(item: $viewer) { start in
             MediaViewer(items: media, message: message, namespace: mediaNS, index: start.index)
         }
-        .sheet(isPresented: $editing) { EditMessageSheet(message: message) }
-        .sheet(item: $share) { ActivityView(items: [$0.url]) }
         .quickLookPreview($preview)
-        .confirmationDialog("Delete this message?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { Task { await store.delete(message) } }
-        } message: {
-            Text("This can't be undone.")
+        .onChange(of: store.openMediaRequest) { _, id in
+            guard id == message.id else { return }
+            store.openMediaRequest = nil
+            if !media.isEmpty { viewer = ViewerStart(index: 0) }
         }
     }
 
@@ -70,92 +66,20 @@ struct MessageRow: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, showHeader ? 12 : 2)
+        .padding(.bottom, 2)
+        .background(store.actionTarget?.id == message.id || pressing ? p.bgLight.opacity(0.55) : .clear)
+        .scaleEffect(pressing ? 0.985 : 1)
+        .animation(.spring(response: 0.25, dampingFraction: 0.75), value: pressing)
         .contentShape(Rectangle())
-        .contextMenu { menu }
-    }
-
-    // MARK: The long-press menu — the desktop's right-click menu.
-
-    @ViewBuilder private var menu: some View {
-        if let first = media.first {
-            Button(first.isVideo ? "Play Video" : "Open Image", systemImage: first.isVideo ? "play.rectangle" : "arrow.up.left.and.arrow.down.right") {
-                viewer = ViewerStart(index: 0)
-            }
-            if first.isImage {
-                Button("Copy Image", systemImage: "doc.on.doc") { Task { await copyImage(first) } }
-            }
-            Button(first.isVideo ? "Save Video" : "Save Image", systemImage: "square.and.arrow.down") {
-                Task { await saveToPhotos(first) }
-            }
-            Divider()
-        }
-        if store.can(Perm.send) {
-            Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
-        }
-        if store.can(Perm.react) {
-            Menu {
-                ForEach(reactionChoices, id: \.self) { emoji in
-                    let mine = message.reactions?.first { $0.emoji == emoji }?.users?.contains(store.username) ?? false
-                    Button {
-                        Task { await store.toggleReaction(message, emoji) }
-                    } label: {
-                        if mine { Label(emoji, systemImage: "checkmark") } else { Text(emoji) }
-                    }
-                }
-            } label: {
-                Label("Add Reaction", systemImage: "face.smiling")
-            }
-        }
-        if !message.content.isEmpty && message.e2ee != "locked" {
-            Button("Copy Text", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.content }
-        }
-        Button("Copy Message Link", systemImage: "link") { UIPasteboard.general.string = store.messageLink(message) }
-        if store.can(Perm.pin) || store.can(Perm.manage) {
-            Button(message.pinned ? "Unpin Message" : "Pin Message", systemImage: message.pinned ? "pin.slash" : "pin") {
-                Task { await store.togglePin(message) }
-            }
-        }
-        if isOwn && (message.kind ?? "").isEmpty && message.e2ee != "locked" && message.e2ee != "error" {
-            Button("Edit Message", systemImage: "pencil") { editing = true }
-        }
-        ForEach(files.filter(\.canOpen), id: \.self) { att in
-            Button("Share \(att.name)", systemImage: "square.and.arrow.up") {
-                Task { if let url = try? await store.fileURL(for: att) { share = ShareItem(url: url) } }
-            }
-        }
-        if isOwn || store.can(Perm.manage) {
-            Divider()
-            Button("Delete Message", systemImage: "trash", role: .destructive) { confirmDelete = true }
-        }
-    }
-
-    /// Quick picks, plus whatever's already on the message.
-    private var reactionChoices: [String] {
-        var out = ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👀"]
-        for r in message.reactions ?? [] where !out.contains(r.emoji) { out.append(r.emoji) }
-        return out
+        .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 12) {
+            pressing = false
+            withAnimation { store.actionTarget = message }
+        } onPressingChanged: { pressing = $0 }
+        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
     }
 
     private func open(_ att: Attachment) async {
         do { preview = try await store.fileURL(for: att) } catch { store.notice = "\(att.name): \(error.localizedDescription)" }
-    }
-
-    private func copyImage(_ att: Attachment) async {
-        guard let url = try? await store.fileURL(for: att), let img = UIImage(contentsOfFile: url.path) else {
-            store.notice = "Couldn't copy that picture"
-            return
-        }
-        UIPasteboard.general.image = img
-    }
-
-    private func saveToPhotos(_ att: Attachment) async {
-        do {
-            let url = try await store.fileURL(for: att)
-            try await MediaSaver.saveToPhotos(url, isVideo: att.isVideo)
-            store.notice = att.isVideo ? "Video saved to Photos" : "Picture saved to Photos"
-        } catch {
-            store.notice = "Couldn't save: \(error.localizedDescription)"
-        }
     }
 
     // MARK: Pieces
@@ -182,10 +106,7 @@ struct MessageRow: View {
                 .font(.callout)
                 .foregroundStyle(.orange)
         } else if !message.content.isEmpty {
-            (Text(Self.markdown(message.content)) + Text(message.edited ? "  (edited)" : "").font(.caption2).foregroundColor(p.textMuted))
-                .font(.body)
-                .foregroundStyle(p.text)
-                .textSelection(.enabled)
+            MessageContentView(content: message.content, edited: message.edited)
         }
     }
 
@@ -339,7 +260,7 @@ private struct ReplyLine: View {
             } else {
                 Text(reply.username).font(.caption.weight(.semibold))
                     .foregroundStyle(store.nameColors[reply.username] ?? store.palette.textStrong)
-                Text(reply.content).font(.caption).foregroundStyle(store.palette.textMuted).lineLimit(1)
+                Text(ContentPart.plain(reply.content)).font(.caption).foregroundStyle(store.palette.textMuted).lineLimit(1)
             }
         }
     }
@@ -358,15 +279,20 @@ private struct ReactionsRow: View {
                 ForEach(reactions, id: \.emoji) { r in
                     let mine = r.users?.contains(me) ?? false
                     Button { toggle(r.emoji) } label: {
-                        Text("\(r.emoji) \(r.count)")
-                            .font(.caption.weight(mine ? .semibold : .regular))
+                        HStack(spacing: 4) {
+                            ReactionGlyph(emoji: r.emoji, size: 18)
+                            Text("\(r.count)")
+                                .font(.caption.weight(mine ? .semibold : .regular).monospacedDigit())
+                                .contentTransition(.numericText())
+                        }
                             .foregroundStyle(store.palette.text)
                             .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(mine ? store.palette.accent.opacity(0.25) : store.palette.bgMid, in: Capsule())
                             .overlay(Capsule().strokeBorder(mine ? store.palette.accent : .clear, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(EmojiPressStyle())
                     .disabled(!store.can(Perm.react))
+                    .transition(.scale(scale: 0.4).combined(with: .opacity))
                 }
             }
         }
@@ -374,7 +300,7 @@ private struct ReactionsRow: View {
 }
 
 /// Editing one of your messages (long-press → Edit Message).
-private struct EditMessageSheet: View {
+struct EditMessageSheet: View {
     let message: Message
     @Environment(ChatStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -404,12 +330,12 @@ private struct EditMessageSheet: View {
                                     saving = false
                                 }
                             }
-                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text == message.content)
+                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.typedToTokens(text) == message.content)
                         }
                     }
                 }
         }
         .presentationDetents([.medium, .large])
-        .onAppear { text = message.content; focused = true }
+        .onAppear { text = store.tokensToTyped(message.content); focused = true }
     }
 }

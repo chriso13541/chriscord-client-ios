@@ -76,7 +76,17 @@ Works:
   - **Photos** (the system picker, which needs no access) and **Files** are there too.
   - Files are encrypted on the phone as they upload, exactly like the desktop.
   - HEIC photos are sent as JPEG and videos as H.264 MP4, so they show inline on the desktop.
-- Long-press a message for the desktop's right-click menu: reply, react, copy text or link, pin, edit, delete, plus open/copy/save for media. Tap a reaction to add or remove yours.
+- Long-press a message for Chriscord's own menu, which replaces iOS's glass one:
+  - A themed panel springs up with a preview of the message.
+  - Quick reactions: your recent ones, including server emoji, plus a full picker.
+  - The desktop's right-click actions: reply, copy text or link, pin, edit, delete, and open/copy/save for media. Delete asks you to tap twice.
+  - Drag down or tap outside to close.
+- Tap a reaction to add or remove yours.
+- Custom server emoji and stickers:
+  - Emoji show inline in messages, and messages made only of emoji show large and animated, like the desktop.
+  - Custom reactions show their picture, and stickers show big.
+  - Type `:name:` or use the 😊 button in the message box, and it's sent as the emoji.
+  - Pictures are cached on disk, so they load once per server.
 - Themes, from the desktop:
   - Your own theme (theme colour, accent, background picture with blur and dim) comes over with your account key or chriscord.app sign-in.
   - On a server with its own theme you see that one, unless you switch on "Use my own theme" (the palette button on the channel list).

@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"image"
 	pngenc "image/png"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -240,6 +241,36 @@ func TestIntegration(t *testing.T) {
 	}
 	if err := phone.SendMessage(boardID, "", "", `["up1"]`); err == nil {
 		t.Fatal("an upload was sent twice")
+	}
+
+	// Custom emoji: listed, image fetched (then from the cache), usable as
+	// a reaction. Needs the owner key to upload one.
+	if ownerKey := os.Getenv("CHRISCORD_TEST_OWNER_KEY"); ownerKey != "" {
+		var png bytes.Buffer
+		pngenc.Encode(&png, image.NewRGBA(image.Rect(0, 0, 4, 4)))
+		req, _ := http.NewRequest("POST", server+"/api/emojis?name=cc_test"+suffix, bytes.NewReader(png.Bytes()))
+		req.Header.Set("X-Owner-Key", ownerKey)
+		req.Header.Set("Content-Type", "image/png")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode >= 300 {
+			t.Fatalf("emoji upload: %v %v", resp, err)
+		}
+		var em struct{ ID string }
+		json.NewDecoder(resp.Body).Decode(&em)
+		resp.Body.Close()
+		phoneEv.wait(t, "emojis", nil)
+		if list, err := phone.Emojis(); err != nil || !strings.Contains(list, em.ID) {
+			t.Fatalf("emojis: %s %v", list, err)
+		}
+		for i := 0; i < 2; i++ { // second time: from the disk cache
+			if img, err := phone.EmojiImage(em.ID); err != nil || !bytes.Equal(img, png.Bytes()) {
+				t.Fatalf("emoji image (try %d): %d bytes %v", i, len(img), err)
+			}
+		}
+		if err := phone.React(m.ID, "c:"+em.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		aliceEv.wait(t, "reaction", func(p string) bool { return strings.Contains(p, "c:"+em.ID) })
 	}
 
 	// The long-press actions on the phone's own message.

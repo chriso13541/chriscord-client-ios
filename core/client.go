@@ -47,6 +47,7 @@ import (
 //	pin           {"id","board_id","pinned"}
 //	roles         {}                    roles/permissions changed: reload Roles()
 //	server_updated {}                   name/theme/banner changed: reload ServerInfo()
+//	emojis / stickers {}                the server's custom ones changed: reload them
 //	cloud_approval {"email","expires_in"} or {}  (during CloudSignIn)
 //	disconnected  {}
 type EventHandler interface {
@@ -702,6 +703,10 @@ func (c *Client) reader(conn *websocket.Conn) {
 			c.emit("pin", map[string]interface{}{"id": m.ID, "board_id": m.BoardID, "pinned": m.Pinned})
 		case "server_updated":
 			c.emit("server_updated", struct{}{})
+		case "emojis_updated":
+			c.emit("emojis", struct{}{})
+		case "stickers_updated":
+			c.emit("stickers", struct{}{})
 		case "rooms_updated":
 			c.e2.changed()
 			c.emit("rooms", struct{}{})
