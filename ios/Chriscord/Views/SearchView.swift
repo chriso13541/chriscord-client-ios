@@ -95,8 +95,9 @@ final class SearchModel {
     }
 }
 
-/// Searching messages, the Chriscord way: a search field, filter chips
-/// (this channel or everywhere, who sent it, what it has), and results as
+/// Searching messages, the Chriscord way: a search field that understands
+/// from: / has: / in: (with suggestions as you type, like Discord's app,
+/// turning into highlighted chips), filter chips under it, and results as
 /// they're found — the phone decrypts and matches them itself, so the
 /// server never sees what you searched for.
 struct SearchView: View {
@@ -105,16 +106,42 @@ struct SearchView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model = SearchModel()
     @State private var text = ""
-    @State private var everywhere = false
+    @State private var scope: Scope = .current
     @State private var from = ""
     @State private var has: Set<String> = []
     @State private var pickingFrom = false
     @FocusState private var focused: Bool
 
+    enum Scope: Equatable {
+        case current, everywhere
+        case channel(Board)
+    }
+
     private var p: Palette { store.palette }
-    private let kinds: [(String, String, String)] = [
-        ("image", "Images", "photo"), ("video", "Videos", "film"), ("file", "Files", "paperclip"), ("link", "Links", "link"),
+    static let kinds: [(key: String, label: String, icon: String)] = [
+        ("image", "Images", "photo"), ("video", "Videos", "film"), ("file", "Files", "paperclip"),
+        ("link", "Links", "link"), ("audio", "Audio", "waveform"),
     ]
+
+    private var inBoardID: String {
+        switch scope {
+        case .current: return board.id
+        case .everywhere: return ""
+        case .channel(let b): return b.id
+        }
+    }
+
+    private var scopeLabel: String {
+        switch scope {
+        case .current: return "#\(board.name)"
+        case .everywhere: return "All channels"
+        case .channel(let b): return "#\(b.name)"
+        }
+    }
+
+    private var textChannels: [Board] {
+        store.rooms.filter { !$0.isVoice }.flatMap(\.boards)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -122,20 +149,187 @@ struct SearchView: View {
             filters
             Rectangle().fill(p.border).frame(height: 1)
             results
+                .overlay(alignment: .top) {
+                    if focused && !suggestions.isEmpty { suggestionList }
+                }
         }
         .background(ThemeBackground(kind: .panel))
         .onAppear { focused = true }
         .onDisappear { model.stop(core: store.core) }
-        .onChange(of: text) { _, _ in restart() }
-        .onChange(of: everywhere) { _, _ in restart() }
+        .onChange(of: text) { _, new in
+            if absorbTokens(complete: false) { return } // a token became a chip; that change restarts
+            restart()
+        }
+        .onChange(of: scope) { _, _ in restart() }
         .onChange(of: from) { _, _ in restart() }
         .onChange(of: has) { _, _ in restart() }
         .overlay(alignment: .bottom) { NoticeBanner().padding(.bottom, 20) }
     }
 
+    /// The words, without a half-typed from:/has:/in: at the end.
+    private var searchWords: String {
+        let lw = lastWord.lowercased()
+        if ["from:", "has:", "in:"].contains(where: { lw.hasPrefix($0) }) { return String(text.dropLast(lastWord.count)) }
+        return text
+    }
+
     private func restart() {
-        model.start(core: store.core, text: text, from: from, has: has.sorted().joined(separator: ","),
-                    inBoard: everywhere ? "" : board.id)
+        model.start(core: store.core, text: searchWords, from: from, has: has.sorted().joined(separator: ","), inBoard: inBoardID)
+    }
+
+    // MARK: from: / has: / in:
+
+    private var lastWord: String {
+        text.split(separator: " ", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+    }
+
+    private func dropLastWord() -> String {
+        String(text.dropLast(lastWord.count))
+    }
+
+    /// Typed tokens ("has:image ") become filters. complete: also the one
+    /// at the very end (on Return). True if anything changed.
+    @discardableResult
+    private func absorbTokens(complete: Bool) -> Bool {
+        guard let re = try? NSRegularExpression(pattern: complete ? "(?i)(?:^|\\s)(from|has|in):(\\S+)\\s*" : "(?i)(?:^|\\s)(from|has|in):(\\S+)\\s") else { return false }
+        var out = text
+        var changed = false
+        let ns = text as NSString
+        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let key = ns.substring(with: m.range(at: 1)).lowercased()
+            let value = ns.substring(with: m.range(at: 2))
+            if apply(key, value), let r = Range(m.range, in: out) {
+                out.replaceSubrange(r, with: " ")
+                changed = true
+            }
+        }
+        if changed { text = out.trimmingCharacters(in: .whitespaces).isEmpty ? "" : out.replacingOccurrences(of: "  ", with: " ") }
+        return changed
+    }
+
+    private func apply(_ key: String, _ value: String) -> Bool {
+        let v = value.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "#@"))
+        switch key {
+        case "from":
+            if let u = store.members.all.first(where: { $0.lowercased() == v || store.displayName($0).lowercased() == v }) {
+                from = u; return true
+            }
+        case "has":
+            let synonyms = ["images": "image", "img": "image", "photo": "image", "photos": "image", "videos": "video",
+                            "files": "file", "attachment": "file", "links": "link", "url": "link", "sound": "audio"]
+            let k = synonyms[v] ?? v
+            if Self.kinds.contains(where: { $0.key == k }) { has.insert(k); return true }
+        case "in":
+            if let b = textChannels.first(where: { $0.name.lowercased() == v }) {
+                scope = b.id == board.id ? .current : .channel(b); return true
+            }
+        default: break
+        }
+        return false
+    }
+
+    private struct Suggestion: Identifiable {
+        let id: String
+        let label: AttributedString
+        var detail: String = ""
+        var icon: String? = nil
+        var avatar: String? = nil
+        let pick: () -> Void
+    }
+
+    /// What to offer for the word being typed, like Discord's search.
+    private var suggestions: [Suggestion] {
+        let lw = lastWord.lowercased()
+        func token(_ key: String, _ rest: String) -> AttributedString {
+            var a = AttributedString(key)
+            a.foregroundColor = p.accent
+            a.font = .body.bold()
+            var b = AttributedString(rest)
+            b.foregroundColor = p.text
+            return a + b
+        }
+        if lw.hasPrefix("from:") {
+            let q = String(lw.dropFirst(5))
+            let people = store.members.all.filter {
+                q.isEmpty || $0.lowercased().contains(q) || store.displayName($0).lowercased().contains(q)
+            }.sorted { store.displayName($0).lowercased() < store.displayName($1).lowercased() }
+            return people.prefix(8).map { u in
+                Suggestion(id: "from:" + u, label: token("from: ", store.displayName(u)), detail: store.displayName(u) == u ? "" : u, avatar: u) {
+                    from = u; text = dropLastWord()
+                }
+            }
+        }
+        if lw.hasPrefix("has:") {
+            let q = String(lw.dropFirst(4))
+            return Self.kinds.filter { q.isEmpty || $0.key.hasPrefix(q) || $0.label.lowercased().hasPrefix(q) }.map { k in
+                Suggestion(id: "has:" + k.key, label: token("has: ", k.key), detail: k.label, icon: k.icon) {
+                    has.insert(k.key); text = dropLastWord()
+                }
+            }
+        }
+        if lw.hasPrefix("in:") {
+            let q = String(lw.dropFirst(3)).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+            return textChannels.filter { q.isEmpty || $0.name.lowercased().contains(q) }.prefix(8).map { b in
+                Suggestion(id: "in:" + b.id, label: token("in: ", "#" + b.name), icon: "number") {
+                    scope = b.id == board.id ? .current : .channel(b); text = dropLastWord()
+                }
+            }
+        }
+        // The options themselves, while the word could still be one of them.
+        let options: [(String, String, String)] = [
+            ("from:", "user", "person"), ("has:", "link, image, video or file", "paperclip"), ("in:", "channel", "number"),
+        ]
+        return options.filter { lw.isEmpty || $0.0.hasPrefix(lw) }.map { o in
+            Suggestion(id: o.0, label: token(o.0, " "), detail: o.1, icon: o.2) {
+                text = dropLastWord() + o.0
+            }
+        }
+    }
+
+    private var suggestionList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(lastWord.contains(":") ? "SUGGESTIONS" : "SEARCH OPTIONS")
+                .font(.caption.weight(.bold))
+                .tracking(0.6)
+                .foregroundStyle(p.textMuted)
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 6)
+            ForEach(suggestions) { s in
+                Button {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.easeOut(duration: 0.15)) { s.pick() }
+                } label: {
+                    HStack(spacing: 12) {
+                        if let u = s.avatar {
+                            AvatarView(username: u, size: 26)
+                        } else if let icon = s.icon {
+                            Image(systemName: icon)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(p.textMuted)
+                                .frame(width: 26, height: 26)
+                                .background(p.bgLight, in: Circle())
+                        }
+                        Text(s.label)
+                        if !s.detail.isEmpty {
+                            Text(s.detail).font(.subheadline).foregroundStyle(p.textMuted).lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(RowPressStyle(highlight: p.bgLight))
+            }
+        }
+        .padding(.bottom, 6)
+        .background(p.bgDark, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(p.border, lineWidth: 1))
+        .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     // MARK: Pieces
@@ -144,14 +338,26 @@ struct SearchView: View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(p.textMuted)
-                TextField("", text: $text, prompt: Text(everywhere ? "Search everywhere" : "Search #\(board.name)").foregroundColor(p.textMuted))
-                    .foregroundStyle(p.text)
-                    .focused($focused)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                if !text.isEmpty {
-                    Button { text = "" } label: {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        // The filters as highlighted tokens, like Discord.
+                        if !from.isEmpty { TokenChip(key: "from:", value: store.displayName(from)) { from = "" } }
+                        ForEach(has.sorted(), id: \.self) { k in TokenChip(key: "has:", value: k) { has.remove(k) } }
+                        if case .channel(let b) = scope { TokenChip(key: "in:", value: "#" + b.name) { scope = .current } }
+                        TextField("", text: $text, prompt: Text(promptText).foregroundColor(p.textMuted))
+                            .foregroundStyle(p.text)
+                            .focused($focused)
+                            .submitLabel(.search)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .onSubmit { absorbTokens(complete: true); focused = false }
+                            .frame(minWidth: 140)
+                    }
+                }
+                if !text.isEmpty || !from.isEmpty || !has.isEmpty {
+                    Button {
+                        text = ""; from = ""; has = []; scope = .current
+                    } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(p.textMuted)
                     }
                     .accessibilityLabel("Clear")
@@ -168,19 +374,23 @@ struct SearchView: View {
         .padding(.bottom, 8)
     }
 
+    private var promptText: String {
+        from.isEmpty && has.isEmpty ? "Search \(scope == .everywhere ? "everywhere" : scopeLabel)" : "Add words…"
+    }
+
     private var filters: some View {
         VStack(alignment: .leading, spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    Chip(label: everywhere ? "All channels" : "#\(board.name)", icon: everywhere ? "globe" : "number", on: true) {
-                        everywhere.toggle()
+                    Chip(label: scopeLabel, icon: scope == .everywhere ? "globe" : "number", on: true) {
+                        scope = scope == .everywhere ? .current : .everywhere
                     }
                     Chip(label: from.isEmpty ? "From anyone" : "From \(store.displayName(from))", icon: "person", on: !from.isEmpty) {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { pickingFrom.toggle() }
                     }
-                    ForEach(kinds, id: \.0) { k in
-                        Chip(label: k.1, icon: k.2, on: has.contains(k.0)) {
-                            if has.contains(k.0) { has.remove(k.0) } else { has.insert(k.0) }
+                    ForEach(Self.kinds, id: \.key) { k in
+                        Chip(label: k.label, icon: k.icon, on: has.contains(k.key)) {
+                            if has.contains(k.key) { has.remove(k.key) } else { has.insert(k.key) }
                         }
                     }
                 }
@@ -273,13 +483,41 @@ struct SearchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Opens the result's channel (jumping to the exact message comes later).
+    /// Jumps to the result: its channel, scrolled to it, and flashed.
     private func open(_ hit: SearchHit) {
-        if hit.message.boardID != board.id,
-           let target = store.rooms.flatMap(\.boards).first(where: { $0.id == hit.message.boardID }) {
-            store.navigateRequest = target
-        }
+        let target = hit.message.boardID == board.id ? board
+            : store.rooms.flatMap(\.boards).first(where: { $0.id == hit.message.boardID })
+        guard let target else { store.notice = "That channel isn't available"; return }
         dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { // once the search has closed
+            store.jump(to: hit.message.id, board: target)
+        }
+    }
+}
+
+/// A filter shown inside the search box: "from:" in the accent colour,
+/// then its value, with ✕.
+private struct TokenChip: View {
+    let key: String
+    let value: String
+    let remove: () -> Void
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Text(key).font(.subheadline.weight(.bold)).foregroundStyle(store.palette.accent)
+            Text(value).font(.subheadline.weight(.medium)).foregroundStyle(store.palette.textStrong).lineLimit(1)
+            Button(action: remove) {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(store.palette.textMuted)
+                    .frame(width: 16, height: 16)
+            }
+            .accessibilityLabel("Remove \(key) \(value)")
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 3)
+        .padding(.vertical, 3)
+        .background(store.palette.accent.opacity(0.2), in: Capsule())
+        .transition(.scale.combined(with: .opacity))
     }
 }
 

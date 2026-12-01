@@ -99,6 +99,15 @@ final class ChatStore {
     /// Asks the server screen to open this channel (from a search result).
     var navigateRequest: Board?
 
+    /// false while looking at an older stretch of a channel (after jumping
+    /// to a search result): new messages wait, and "Jump to present" shows.
+    var viewingLive = true
+    /// The message to scroll to and flash (after a jump).
+    var highlightID: String?
+    var loadingNewer = false
+    /// A jump waiting for its channel to open.
+    @ObservationIgnored private var pendingJump: String?
+
     /// Reactions you've used lately, newest first (the menu's quick row).
     var recentReactions: [String] = UserDefaults.standard.stringArray(forKey: "recentReactions")
         ?? ["👍", "❤️", "😂", "😮", "😢", "🔥"]
@@ -584,6 +593,7 @@ final class ChatStore {
         currentBoard = board
         messages = []
         historyLoaded = false
+        viewingLive = true
         reachedTop = false
         typingUsers = []
         let core = self.core, id = board.id
@@ -632,6 +642,78 @@ final class ChatStore {
             notice = error.localizedDescription
             return false
         }
+    }
+
+    /// Sends a sticker: a message that's just its token, like the desktop.
+    func sendSticker(_ st: CustomSticker, replyTo: String? = nil) async {
+        guard let board = currentBoard else { return }
+        let core = self.core, boardID = board.id, reply = replyTo ?? ""
+        let token = "<s:\(st.name):\(st.id)>"
+        do {
+            try await background { try core.c.sendMessage(boardID, text: token, replyTo: reply, uploadIDsJSON: "[]") }
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    // MARK: - Jumping to a message
+
+    /// Opens a search result: the stretch of the channel around it, scrolled
+    /// to and flashed. In another channel, that channel opens first.
+    func jump(to messageID: String, board: Board) {
+        if currentBoard?.id == board.id {
+            Task { await jump(to: messageID, boardID: board.id) }
+        } else {
+            pendingJump = messageID
+            navigateRequest = board
+        }
+    }
+
+    func jump(to messageID: String, boardID: String) async {
+        let core = self.core
+        do {
+            let json = try await background { try goCall { core.c.messagesAround(boardID, messageID: messageID, error: $0) } }
+            guard currentBoard?.id == boardID, let around = [Message].decode(json), !around.isEmpty else {
+                notice = "Couldn't load that part of the conversation"
+                return
+            }
+            let after = around.count - 1 - (around.firstIndex { $0.id == messageID } ?? around.count - 1)
+            messages = around
+            historyLoaded = true
+            reachedTop = false // scrolling up finds out
+            viewingLive = after < 25 // fewer than a full half after it: that's the end
+            highlightID = messageID
+            Task {
+                try? await Task.sleep(nanoseconds: 2_600_000_000)
+                if highlightID == messageID { withAnimation(.easeOut(duration: 0.6)) { highlightID = nil } }
+            }
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    /// Scrolled down while looking at older messages: the next stretch.
+    func loadNewer() async {
+        guard !viewingLive, !loadingNewer, let board = currentBoard, let last = messages.last else { return }
+        loadingNewer = true
+        defer { loadingNewer = false }
+        let core = self.core, boardID = board.id, lastID = last.id
+        guard let json = try? await background({ try goCall { core.c.messagesAround(boardID, messageID: lastID, error: $0) } }),
+              let around = [Message].decode(json), currentBoard?.id == boardID else { return }
+        let known = Set(messages.map(\.id))
+        let newer = around.filter { !known.contains($0.id) }
+        messages.append(contentsOf: newer)
+        if newer.count < 25 { viewingLive = true } // reached the end
+    }
+
+    /// Back to the latest messages.
+    func jumpToPresent() {
+        guard let board = currentBoard else { return }
+        viewingLive = true
+        historyLoaded = false
+        highlightID = nil
+        let core = self.core, id = board.id
+        Task { try? await background { try core.c.subscribe(id) } } // the server sends the latest again
     }
 
     // MARK: - Attaching
@@ -773,11 +855,20 @@ final class ChatStore {
         switch kind {
         case "history":
             guard let h = HistoryEvent.decode(payload), h.boardID == currentBoard?.id else { return }
+            if let target = pendingJump {
+                pendingJump = nil
+                Task { await self.jump(to: target, boardID: h.boardID) }
+                return
+            }
+            guard viewingLive else { return } // looking at older messages: keep them
             messages = h.messages
             historyLoaded = true
             reachedTop = h.messages.count < 50
         case "message":
             guard let m = Message.decode(payload), m.boardID == currentBoard?.id else { return }
+            // Looking at older messages: a new one isn't next to them, so
+            // it waits for "Jump to present" (unless it's one of ours being edited in place).
+            if !viewingLive && !messages.contains(where: { $0.id == m.id }) { return }
             if let i = messages.firstIndex(where: { $0.id == m.id }) {
                 messages[i] = m
             } else {

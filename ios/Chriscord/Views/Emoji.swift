@@ -314,6 +314,8 @@ struct FlowLayout: Layout {
 /// emoji or the character itself.
 struct EmojiPicker: View {
     let onPick: (String) -> Void
+    /// Given: a Stickers tab too (the message box's picker; picking one sends it).
+    var onSticker: ((CustomSticker) -> Void)? = nil
     @Environment(ChatStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
@@ -327,20 +329,23 @@ struct EmojiPicker: View {
                 Picker("", selection: $tab) {
                     Text(store.customEmojis.isEmpty ? "Server" : "Server (\(store.pickableEmojis.count))").tag(0)
                     Text("Emoji").tag(1)
+                    if onSticker != nil { Text("Stickers").tag(2) }
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 14)
                 .padding(.bottom, 8)
                 ScrollView {
-                    if tab == 0 { serverGrid } else { standardGrid }
+                    if tab == 0 { serverGrid } else if tab == 1 { standardGrid } else { stickerGrid }
                 }
             }
             .background(store.palette.bgDark)
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: tab == 0 ? "Find a server emoji" : "Find an emoji")
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: tab == 0 ? "Find a server emoji" : tab == 1 ? "Find an emoji" : "Find a sticker")
             .navigationTitle("Emoji")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
             .onAppear { if store.pickableEmojis.isEmpty { tab = 1 } }
+            .onChange(of: tab) { _, _ in search = "" }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -373,6 +378,38 @@ struct EmojiPicker: View {
         }
     }
 
+    @ViewBuilder private var stickerGrid: some View {
+        let q = search.lowercased()
+        let all = store.stickers.values.filter { $0.hidden != true }.sorted { $0.name.lowercased() < $1.name.lowercased() }
+        let list = all.filter { q.isEmpty || $0.name.lowercased().contains(q) }
+        if list.isEmpty {
+            Text(all.isEmpty ? "This server has no stickers yet." : "No sticker called “\(search)”")
+                .foregroundStyle(store.palette.textMuted)
+                .padding(.top, 40)
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 12) {
+                ForEach(list) { st in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onSticker?(st)
+                        dismiss()
+                    } label: {
+                        VStack(spacing: 4) {
+                            StickerThumb(id: st.id).frame(width: 84, height: 84)
+                            Text(st.name).font(.caption2).foregroundStyle(store.palette.textMuted).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(6)
+                        .background(store.palette.bgMid, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(EmojiPressStyle())
+                    .accessibilityLabel("Sticker \(st.name)")
+                }
+            }
+            .padding(12)
+        }
+    }
+
     private var standardGrid: some View {
         let q = search.lowercased()
         return LazyVStack(alignment: .leading, spacing: 10) {
@@ -396,6 +433,19 @@ struct EmojiPicker: View {
             }
         }
         .padding(.vertical, 10)
+    }
+}
+
+/// A sticker in the picker (a still, to keep a grid of them light).
+struct StickerThumb: View {
+    let id: String
+    @Environment(ChatStore.self) private var store
+    @State private var art: EmojiArt?
+    var body: some View {
+        Group {
+            if let art { Image(uiImage: art.still).resizable().scaledToFit() } else { ProgressView() }
+        }
+        .task(id: id) { art = await EmojiImages.shared.load(id, sticker: true, core: store.core) }
     }
 }
 

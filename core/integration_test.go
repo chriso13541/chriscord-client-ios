@@ -316,6 +316,11 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("has:image didn't find the picture: %.300s", got)
 	}
 
+	// Jumping to a message: the stretch around it, decrypted.
+	if around, err := phone.MessagesAround(boardID, last.ID); err != nil || !strings.Contains(around, last.ID) || !strings.Contains(around, `"e2ee":"ok"`) {
+		t.Fatalf("around: %.300s %v", around, err)
+	}
+
 	// A channel's own member list includes everyone in it.
 	if mem, err := phone.BoardMembers(boardID); err != nil || !strings.Contains(mem, phone.Username()) || !strings.Contains(mem, alice.Username()) {
 		t.Fatalf("board members: %s %v", mem, err)

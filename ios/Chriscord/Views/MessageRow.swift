@@ -67,7 +67,11 @@ struct MessageRow: View {
         .padding(.horizontal, 14)
         .padding(.top, showHeader ? 12 : 2)
         .padding(.bottom, 2)
-        .background(store.actionTarget?.id == message.id || pressing ? p.bgLight.opacity(0.55) : .clear)
+        .background(store.highlightID == message.id ? p.accent.opacity(0.22)
+                    : store.actionTarget?.id == message.id || pressing ? p.bgLight.opacity(0.55) : .clear)
+        .overlay(alignment: .leading) {
+            if store.highlightID == message.id { Rectangle().fill(p.accent).frame(width: 3) } // the jumped-to message
+        }
         .scaleEffect(pressing ? 0.985 : 1)
         .animation(.spring(response: 0.25, dampingFraction: 0.75), value: pressing)
         .contentShape(Rectangle())

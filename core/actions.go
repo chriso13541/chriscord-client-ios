@@ -153,3 +153,16 @@ func (c *Client) BoardMembers(boardID string) (string, error) {
 	b, _ := json.Marshal(names)
 	return string(b), nil
 }
+
+// MessagesAround loads the stretch of a channel around one message (about
+// 25 either side) — for jumping to a search result, and for loading newer
+// messages while looking at older ones (pass the newest one you have).
+// JSON [message], oldest first.
+func (c *Client) MessagesAround(boardID, messageID string) (string, error) {
+	var msgs []wireMessage
+	if err := c.call("GET", "/api/boards/"+url.PathEscape(boardID)+"/messages/around/"+url.PathEscape(messageID), nil, &msgs); err != nil {
+		return "", err
+	}
+	b, _ := json.Marshal(c.e2.openAll(msgs))
+	return string(b), nil
+}

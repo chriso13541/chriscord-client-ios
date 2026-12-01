@@ -43,13 +43,17 @@ struct ChatView: View {
         .sheet(item: $editing) { EditMessageSheet(message: $0) }
         .sheet(item: $sharing) { ActivityView(items: [$0.url]) }
         .sheet(isPresented: $pickingEmoji) {
-            EmojiPicker { e in
+            EmojiPicker(onPick: { e in
                 if e.hasPrefix("c:"), let em = store.customEmojis[String(e.dropFirst(2)).lowercased()] {
                     draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + ":\(em.name): "
                 } else {
                     draft += e
                 }
-            }
+            }, onSticker: store.can(Perm.send) ? { st in
+                let reply = replyingTo?.id
+                replyingTo = nil
+                Task { await store.sendSticker(st, replyTo: reply) }
+            } : nil)
         }
         .onAppear { store.open(board) }
         .onDisappear { store.close(board) }
@@ -89,34 +93,74 @@ struct ChatView: View {
     // MARK: Messages
 
     private var messageList: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if store.loadingOlder {
-                    ProgressView().frame(maxWidth: .infinity).padding()
-                } else if store.historyLoaded && store.reachedTop {
-                    ChannelStart(name: board.name)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if store.loadingOlder {
+                        ProgressView().frame(maxWidth: .infinity).padding()
+                    } else if store.historyLoaded && store.reachedTop {
+                        ChannelStart(name: board.name)
+                    }
+                    ForEach(Array(store.messages.enumerated()), id: \.element.id) { index, message in
+                        MessageRow(message: message,
+                                   showHeader: showsHeader(at: index),
+                                   onReply: { replyingTo = message; composerFocused = true })
+                    }
+                    if store.loadingNewer {
+                        ProgressView().frame(maxWidth: .infinity).padding()
+                    }
                 }
-                ForEach(Array(store.messages.enumerated()), id: \.element.id) { index, message in
-                    MessageRow(message: message,
-                               showHeader: showsHeader(at: index),
-                               onReply: { replyingTo = message; composerFocused = true })
+                .padding(.bottom, 8)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { userScrolled = true }
+            }
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                geo.contentOffset.y + geo.contentInsets.top < 600 // within ~a screen of the top
+            } action: { _, nearTop in
+                guard nearTop, userScrolled, store.historyLoaded, !store.reachedTop else { return }
+                Task { await store.loadOlder() }
+            }
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                // within ~a screen of the bottom
+                geo.contentOffset.y + geo.containerSize.height > geo.contentSize.height - 600
+            } action: { _, nearBottom in
+                guard nearBottom, userScrolled, !store.viewingLive else { return }
+                Task { await store.loadNewer() }
+            }
+            // After a jump: bring the message to the middle.
+            .onChange(of: store.highlightID) { _, id in
+                guard let id else { return }
+                userScrolled = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(id, anchor: .center) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { userScrolled = true }
                 }
             }
-            .padding(.bottom, 8)
-        }
-        .defaultScrollAnchor(.bottom)
-        .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, phase in
-            if phase == .interacting { userScrolled = true }
-        }
-        .onScrollGeometryChange(for: Bool.self) { geo in
-            geo.contentOffset.y + geo.contentInsets.top < 600 // within ~a screen of the top
-        } action: { _, nearTop in
-            guard nearTop, userScrolled, store.historyLoaded, !store.reachedTop else { return }
-            Task { await store.loadOlder() }
-        }
-        .overlay {
-            if !store.historyLoaded { ProgressView() }
+            .overlay {
+                if !store.historyLoaded { ProgressView() }
+            }
+            .overlay(alignment: .bottom) {
+                if !store.viewingLive {
+                    Button { store.jumpToPresent() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down").font(.system(size: 12, weight: .bold))
+                            Text("Jump to present").font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(store.palette.accent, in: Capsule())
+                        .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+                    }
+                    .buttonStyle(ChromePressStyle())
+                    .padding(.bottom, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: store.viewingLive)
         }
     }
 
