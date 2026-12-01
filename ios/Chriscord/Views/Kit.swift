@@ -150,10 +150,11 @@ struct ChriscordButtonStyle: ButtonStyle {
     var fill = false
 
     func makeBody(configuration: Configuration) -> some View {
-        Body(configuration: configuration, kind: kind, large: large, fill: fill)
+        StyledButton(configuration: configuration, kind: kind, large: large, fill: fill)
     }
 
-    private struct Body: View {
+    // Not "Body": that name is ButtonStyle's own (the view makeBody returns).
+    private struct StyledButton: View {
         let configuration: Configuration
         let kind: Kind
         let large: Bool
