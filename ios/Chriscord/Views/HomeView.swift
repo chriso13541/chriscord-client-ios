@@ -33,18 +33,28 @@ struct HomeView: View {
                 chat
                     .frame(width: width)
                     .overlay {
-                        // With the drawer out, the strip of chat closes it.
-                        if shown > 0.01 {
-                            Color.black.opacity(0.3 * shown)
-                                .ignoresSafeArea()
-                                .contentShape(Rectangle())
-                                .onTapGesture { setOpen(false) }
-                                .accessibilityLabel("Back to the chat")
-                                .accessibilityAddTraits(.isButton)
-                        }
+                        Color.black.opacity(0.3 * shown)
+                            .ignoresSafeArea()
+                            .allowsHitTesting(false)
                     }
                     .shadow(color: .black.opacity(0.4 * shown), radius: 18)
                     .offset(x: x)
+                    // Moved aside, the chat takes no touches: they go to the
+                    // drawer. (An offset view can still be hit where it was
+                    // laid out, which covered the whole drawer.)
+                    .allowsHitTesting(shown < 0.02)
+                // With the drawer out, the strip of chat still showing closes
+                // it: laid out there for real, not offset.
+                if shown > 0.98, store.activeBoard != nil {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: peek)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .ignoresSafeArea()
+                        .onTapGesture { setOpen(false) }
+                        .accessibilityLabel("Back to the chat")
+                        .accessibilityAddTraits(.isButton)
+                }
             }
             .gesture(DrawerPan(isOpen: open, enabled: store.activeBoard != nil,
                                onBegan: { hideKeyboard() },
