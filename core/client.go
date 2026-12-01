@@ -67,9 +67,10 @@ type Client struct {
 	username string
 	current  string // board on screen
 
-	e2     *e2eState
-	files  fileRegistry
-	stream streamServer
+	e2      *e2eState
+	files   fileRegistry
+	stream  streamServer
+	uploads pendingUploads
 
 	cloudServer    string
 	approvalCancel chan struct{}

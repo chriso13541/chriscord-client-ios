@@ -71,6 +71,11 @@ Works:
   - Save to Photos or share from there.
   - Videos stream as they decrypt, so they start right away (see below).
   - Other files open in Quick Look.
+- Sending attachments: tap **+** beside the message box.
+  - The tray shows your recent photos and videos. iOS asks the first time, and you can give Chriscord just the photos you pick or your whole library; **Manage** changes that later.
+  - **Photos** (the system picker, which needs no access) and **Files** are there too.
+  - Files are encrypted on the phone as they upload, exactly like the desktop.
+  - HEIC photos are sent as JPEG and videos as H.264 MP4, so they show inline on the desktop.
 - Long-press a message for the desktop's right-click menu: reply, react, copy text or link, pin, edit, delete, plus open/copy/save for media. Tap a reaction to add or remove yours.
 - Themes, from the desktop:
   - Your own theme (theme colour, accent, background picture with blur and dim) comes over with your account key or chriscord.app sign-in.
@@ -89,7 +94,7 @@ Deliberately **desktop-only for now**:
 - **Starting a channel's key.** In a brand-new channel, or right after someone loses access, the phone refuses to send. It tells you to send one message from the desktop first. Making a new key generation needs the signed member list (`roster.go`), which isn't ported yet. The phone never falls back to sending plaintext.
 - **Sharing keys with newcomers** (`runPending`). As long as someone's desktop app is open, the newcomer still gets them.
 - **The signed-invite roster step** (`#k=` invites). The phone joins the server; the roster part still needs the desktop.
-- Bot and plugin labels, voice/video, sending attachments, custom emoji images, link previews, presence, notifications.
+- Bot and plugin labels, voice/video, custom emoji images, link previews, presence, notifications.
 - Uploading phone-side changes (like a new picture) to your chriscord.app vault. The servers get the new picture; the vault doesn't yet.
 
 ## Video streaming

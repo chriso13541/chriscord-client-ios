@@ -1,4 +1,6 @@
 import Foundation
+import UIKit
+import Photos
 
 // The JSON shapes the Go core hands over (see core/client.go and core/e2ee.go).
 
@@ -173,6 +175,35 @@ struct CloudApproval: Codable {
     enum CodingKeys: String, CodingKey {
         case email
         case expiresIn = "expires_in"
+    }
+}
+
+/// An attachment on its way into the next message.
+struct PendingAttachment: Identifiable, Equatable {
+    enum State: Equatable {
+        case preparing          // converting (HEIC → JPEG, video → MP4) or fetching from iCloud
+        case uploading
+        case done
+        case failed(String)
+    }
+    let id: String              // also the Go core's upload id
+    var name: String
+    var isVideo: Bool
+    var thumbnail: UIImage?
+    var progress: Double = 0
+    var state: State = .preparing
+
+    static func thumbnail(_ asset: PHAsset) async -> UIImage? {
+        let opts = PHImageRequestOptions()
+        opts.deliveryMode = .highQualityFormat
+        opts.resizeMode = .fast
+        opts.isNetworkAccessAllowed = true
+        return await withCheckedContinuation { cont in
+            PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: 160, height: 160),
+                                                  contentMode: .aspectFill, options: opts) { img, _ in
+                cont.resume(returning: img)
+            }
+        }
     }
 }
 

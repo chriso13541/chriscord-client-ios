@@ -11,6 +11,7 @@ struct ChatView: View {
     /// their own as the list lays out (that chain-loaded the whole history
     /// and froze the app).
     @State private var userScrolled = false
+    @State private var attaching = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -89,7 +90,18 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            if !store.pending.isEmpty { pendingStrip }
             HStack(alignment: .bottom, spacing: 10) {
+                if store.can(Perm.attach) {
+                    Button { attaching = true } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(store.palette.text)
+                            .frame(width: 36, height: 36)
+                            .background(store.palette.bgMid, in: Circle())
+                    }
+                    .accessibilityLabel("Attach photos, videos or files")
+                }
                 TextField("Message #\(board.name)", text: $draft, axis: .vertical)
                     .lineLimit(1...6)
                     .padding(.horizontal, 14)
@@ -101,12 +113,37 @@ struct ChatView: View {
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
                 }
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!canSend)
             }
             .padding(.horizontal, 12)
         }
         .padding(.vertical, 8)
         .background(store.palette.bgDark.opacity(store.appearance.image == nil ? 1 : 0.85))
+        .sheet(isPresented: $attaching) {
+            AttachmentTray(onPickAssets: { store.attach(assets: $0) },
+                           onPickItems: { store.attach(items: $0) },
+                           onPickFiles: { store.attach(files: $0) })
+        }
+    }
+
+    /// Text, or at least one attachment — and nothing still on its way up.
+    private var canSend: Bool {
+        let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasFiles = store.pending.contains { $0.state == .done }
+        return (hasText || hasFiles) && !store.uploading
+    }
+
+    /// What's attached to the next message, with upload progress.
+    private var pendingStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(store.pending) { p in
+                    PendingChip(item: p) { store.removePending(p) }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+        }
     }
 
     private var typingText: String {
@@ -130,7 +167,7 @@ struct ChatView: View {
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard canSend else { return }
         let reply = replyingTo?.id
         draft = ""
         replyingTo = nil
@@ -157,5 +194,64 @@ private struct ChannelStart: View {
             Text("This is the start of the channel.").foregroundStyle(.secondary)
         }
         .padding(16)
+    }
+}
+
+/// One attachment waiting to go: its thumbnail, a progress ring while it
+/// converts and uploads, and ✕ to take it off.
+private struct PendingChip: View {
+    let item: PendingAttachment
+    let remove: () -> Void
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10).fill(store.palette.bgMid)
+                if let thumb = item.thumbnail {
+                    Image(uiImage: thumb).resizable().scaledToFill()
+                } else {
+                    VStack(spacing: 4) {
+                        Image(systemName: item.isVideo ? "film" : "doc").font(.title3)
+                        Text(item.name).font(.system(size: 9)).lineLimit(2).multilineTextAlignment(.center)
+                    }
+                    .foregroundStyle(store.palette.textMuted)
+                    .padding(4)
+                }
+                switch item.state {
+                case .preparing:
+                    Color.black.opacity(0.45)
+                    ProgressView().tint(.white)
+                case .uploading:
+                    Color.black.opacity(0.45)
+                    ZStack {
+                        Circle().stroke(.white.opacity(0.3), lineWidth: 3)
+                        Circle().trim(from: 0, to: item.progress).stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .animation(.linear(duration: 0.2), value: item.progress)
+                    }
+                    .frame(width: 26, height: 26)
+                case .done:
+                    if item.isVideo {
+                        Image(systemName: "play.fill").font(.caption).foregroundStyle(.white).shadow(radius: 2)
+                    }
+                case .failed(let why):
+                    Color.red.opacity(0.55)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.white)
+                        .onTapGesture { store.notice = "\(item.name): \(why)" }
+                }
+            }
+            .frame(width: 64, height: 64)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+            Button(action: remove) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.white, .black.opacity(0.7))
+            }
+            .offset(x: 6, y: -6)
+        }
+        .padding(.top, 6)
+        .padding(.trailing, 6)
     }
 }

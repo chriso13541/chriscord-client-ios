@@ -53,6 +53,10 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: Chriscord connects to chat servers on your local network, like a home server.
         NSPhotoLibraryAddUsageDescription: Chriscord saves pictures and videos from chats to your photo library when you ask it to.
+        NSPhotoLibraryUsageDescription: Chriscord shows your photos and videos so you can pick ones to send. You choose whether it sees only the photos you select or your whole library.
+        # We show our own "Manage" banner for limited access, so iOS doesn't
+        # need to ask again on every launch.
+        PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         # Home servers are often plain http:// on the LAN or over a VPN.
         # (Go's networking isn't bound by ATS, but anything Swift fetches is.)
         NSAppTransportSecurity:

@@ -211,6 +211,37 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("alice sees phone's pfp: %d bytes, %v", len(got), err)
 	}
 
+	// Sending a picture (no text) from the phone: alice gets it and it
+	// decrypts to the same bytes.
+	pic := make([]byte, 200_000)
+	rand.Read(pic)
+	picPath := t.TempDir() + "/IMG_0001.jpg"
+	os.WriteFile(picPath, pic, 0600)
+	up, err := phone.UploadFile("up1", picPath, "IMG_0001.jpg")
+	if err != nil || !strings.Contains(up, `"mime":"image/jpeg"`) {
+		t.Fatalf("upload: %s %v", up, err)
+	}
+	phoneEv.wait(t, "upload_progress", func(p string) bool { return strings.Contains(p, "up1") })
+	if err := phone.SendMessage(boardID, "", "", `["up1"]`); err != nil {
+		t.Fatal(err)
+	}
+	got = aliceEv.wait(t, "message", func(p string) bool { return strings.Contains(p, "IMG_0001.jpg") })
+	var pm message
+	json.Unmarshal([]byte(got), &pm)
+	if pm.E2EE != "ok" || len(pm.Attachments) != 1 || pm.Attachments[0].ID == "" || pm.Attachments[0].Size != int64(len(pic)) {
+		t.Fatalf("alice got: %s", got)
+	}
+	dl := t.TempDir() + "/got.jpg"
+	if err := alice.SaveFile(pm.Attachments[0].ID, dl); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dl); !bytes.Equal(b, pic) {
+		t.Fatal("downloaded attachment differs")
+	}
+	if err := phone.SendMessage(boardID, "", "", `["up1"]`); err == nil {
+		t.Fatal("an upload was sent twice")
+	}
+
 	// The long-press actions on the phone's own message.
 	if err := phone.EditMessage(m.ID, "edited on iOS "+suffix); err != nil {
 		t.Fatal(err)

@@ -1,7 +1,7 @@
 package chriscord
 
-// encryptFile and friends below are copied verbatim from the desktop's
-// filecrypt.go, so this checks the phone opens what the desktop sealed.
+// encryptFile (upload.go) is the desktop's, copied verbatim, so these
+// check the phone opens what the desktop seals, and the other way round.
 
 import (
 	"bytes"
@@ -21,66 +21,6 @@ import (
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
-
-const filePadMin = 4 << 10
-
-func padmeLen(l int64) int64 {
-	if l <= filePadMin {
-		return filePadMin
-	}
-	e := bits.Len64(uint64(l)) - 1 // floor(log2 L)
-	s := bits.Len64(uint64(e))     // floor(log2 E) + 1
-	mask := int64(1)<<(e-s) - 1
-	return (l + mask) &^ mask
-}
-
-func paddedCipherSize(size, maxLen int64) int64 {
-	have := fileCipherSize(size)
-	want := padmeLen(have)
-	if maxLen > 0 && want > maxLen {
-		want = max(have, maxLen)
-	}
-	return want
-}
-
-func encryptFile(dst io.Writer, src io.Reader, aead cipher.AEAD, maxLen int64) (int64, error) {
-	if _, err := dst.Write(fileMagic[:]); err != nil {
-		return 0, err
-	}
-	cur, next := make([]byte, fileChunk), make([]byte, fileChunk)
-	n, err := io.ReadFull(src, cur)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		return 0, err
-	}
-	out := make([]byte, 0, fileChunk+chacha20poly1305.Overhead)
-	var total int64
-	for i := int64(0); ; i++ {
-		// Read ahead, to know whether this chunk is the last.
-		m := 0
-		if n == fileChunk {
-			m, err = io.ReadFull(src, next)
-			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-				return 0, err
-			}
-		}
-		last := m == 0
-		out = aead.Seal(out[:0], chunkNonce(i, last), cur[:n], nil)
-		if _, err := dst.Write(out); err != nil {
-			return 0, err
-		}
-		total += int64(n)
-		if last {
-			// Random, so nothing shows where the file ends and padding begins.
-			if pad := paddedCipherSize(total, maxLen) - fileCipherSize(total); pad > 0 {
-				if _, err := io.CopyN(dst, rand.Reader, pad); err != nil {
-					return 0, err
-				}
-			}
-			return total, nil
-		}
-		cur, next, n = next, cur, m
-	}
-}
 
 func TestDecryptDesktopFile(t *testing.T) {
 	for _, size := range []int{0, 10, fileChunk, fileChunk*3 + 17} {

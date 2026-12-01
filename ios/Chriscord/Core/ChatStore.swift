@@ -2,6 +2,8 @@ import Foundation
 import SwiftUI
 import Observation
 import UIKit
+import Photos
+import PhotosUI
 import Chriscord   // the Go core, built by scripts/build-core.sh
 
 /// The Go client is goroutine-safe; this just lets it cross actor lines.
@@ -80,6 +82,10 @@ final class ChatStore {
     var useOwnTheme = false
     var serverAppearance: Appearance?
     var serverBanner: UIImage?
+
+    /// Attachments being prepared/uploaded for the next message (the strip
+    /// above the message box).
+    var pending: [PendingAttachment] = []
 
     // Roles: what you're allowed to do, and name colours.
     var myPermissions = Perm.defaults
@@ -435,6 +441,10 @@ final class ChatStore {
     // MARK: - Channels
 
     func open(_ board: Board) {
+        if currentBoard?.id != board.id {
+            for p in pending { core.c.cancelUpload(p.id) }
+            pending = []
+        }
         currentBoard = board
         messages = []
         historyLoaded = false
@@ -469,18 +479,86 @@ final class ChatStore {
         }
     }
 
-    /// Sends a message; false (with a notice) if it couldn't be sent.
+    /// Sends a message with whatever's finished uploading; false (with a
+    /// notice) if it couldn't be sent.
     func send(_ text: String, replyTo: String? = nil) async -> Bool {
         guard let board = currentBoard else { return false }
         let core = self.core
         let boardID = board.id, reply = replyTo ?? ""
+        let ids = pending.filter { $0.state == .done }.map(\.id)
+        let json = (try? String(data: JSONEncoder().encode(ids), encoding: .utf8)) ?? "[]"
         do {
-            try await background { try core.c.send(boardID, text: text, replyTo: reply) }
+            try await background { try core.c.sendMessage(boardID, text: text, replyTo: reply, uploadIDsJSON: json) }
+            pending.removeAll { ids.contains($0.id) }
             return true
         } catch {
             notice = error.localizedDescription
             return false
         }
+    }
+
+    // MARK: - Attaching
+
+    var uploading: Bool { pending.contains { $0.state == .preparing || $0.state == .uploading } }
+
+    func attach(assets: [PHAsset]) {
+        for a in assets {
+            let name = MediaExporter.originalName(a)
+            attach(name: name, isVideo: a.mediaType == .video, thumbnail: nil, asset: a) {
+                try await MediaExporter.export(a)
+            }
+        }
+    }
+
+    func attach(items: [PhotosPickerItem]) {
+        for item in items {
+            let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
+            attach(name: isVideo ? "video.mp4" : "photo.jpg", isVideo: isVideo, thumbnail: nil, asset: nil) {
+                try await MediaExporter.export(item)
+            }
+        }
+    }
+
+    func attach(files: [URL]) {
+        for url in files {
+            attach(name: url.lastPathComponent, isVideo: false, thumbnail: nil, asset: nil) {
+                try MediaExporter.export(fileAt: url)
+            }
+        }
+    }
+
+    /// Prepares (converts) a file, then encrypts and uploads it, updating
+    /// its chip as it goes.
+    private func attach(name: String, isVideo: Bool, thumbnail: UIImage?, asset: PHAsset?,
+                        prepare: @escaping () async throws -> (URL, String)) {
+        let id = UUID().uuidString
+        pending.append(PendingAttachment(id: id, name: name, isVideo: isVideo, thumbnail: thumbnail))
+        Task {
+            if let asset, let thumb = await PendingAttachment.thumbnail(asset) { update(id) { $0.thumbnail = thumb } }
+            do {
+                let (url, finalName) = try await prepare()
+                guard pending.contains(where: { $0.id == id }) else { try? FileManager.default.removeItem(at: url); return }
+                if !isVideo, asset == nil, let img = UIImage(contentsOfFile: url.path) {
+                    update(id) { $0.thumbnail = img.preparingThumbnail(of: CGSize(width: 160, height: 160)) }
+                }
+                update(id) { $0.name = finalName; $0.state = .uploading }
+                let core = self.core, path = url.path
+                _ = try await background { try goCall { core.c.uploadFile(id, path: path, name: finalName, error: $0) } }
+                try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                update(id) { $0.state = .done; $0.progress = 1 }
+            } catch {
+                update(id) { $0.state = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
+    func removePending(_ p: PendingAttachment) {
+        core.c.cancelUpload(p.id)
+        pending.removeAll { $0.id == p.id }
+    }
+
+    private func update(_ id: String, _ change: (inout PendingAttachment) -> Void) {
+        if let i = pending.firstIndex(where: { $0.id == id }) { change(&pending[i]) }
     }
 
     func setTyping(_ typing: Bool) {
@@ -511,7 +589,7 @@ final class ChatStore {
         return try await t.value
     }
 
-    static func safeName(_ s: String) -> String {
+    nonisolated static func safeName(_ s: String) -> String {
         let bad = CharacterSet(charactersIn: "/\\:?*\"<>|").union(.controlCharacters)
         let cleaned = s.components(separatedBy: bad).joined(separator: "_")
         return cleaned.trimmingCharacters(in: CharacterSet(charactersIn: ".")).isEmpty ? "file" : cleaned
@@ -609,6 +687,12 @@ final class ChatStore {
                 list.append(Reaction(emoji: emoji, count: 1, users: [user]))
             }
             messages[i].reactions = list
+        case "upload_progress":
+            guard let d = payload.data(using: .utf8),
+                  let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                  let id = r["upload_id"] as? String,
+                  let sent = r["sent"] as? Double, let total = r["total"] as? Double, total > 0 else { return }
+            update(id) { if $0.state == .uploading { $0.progress = min(1, sent / total) } }
         case "pin":
             guard let d = payload.data(using: .utf8),
                   let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
