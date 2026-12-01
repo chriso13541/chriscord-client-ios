@@ -182,7 +182,16 @@ struct CloudApproval: Codable {
 /// Who's on the server, from its "users" message: who's online and their
 /// status, everyone, the owner, nicknames, bots and what people are playing.
 struct MembersInfo: Codable {
-    struct Activity: Codable { var name: String }
+    struct Activity: Codable {
+        var name: String
+        var since: String? = nil // when they started playing
+    }
+    /// A custom status: text and/or an emoji (c:<id> for a server's own).
+    struct CustomStatus: Codable {
+        var text: String? = nil
+        var emoji: String? = nil
+        var isEmpty: Bool { (text ?? "").isEmpty && (emoji ?? "").isEmpty }
+    }
     var online: [String] = []
     var all: [String] = []
     var statuses: [String: String]? = nil
@@ -191,9 +200,10 @@ struct MembersInfo: Codable {
     var globalNicknames: [String: String]? = nil
     var bots: [String]? = nil
     var activities: [String: Activity]? = nil
+    var custom: [String: CustomStatus]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case online, all, statuses, owner, nicknames, bots, activities
+        case online, all, statuses, owner, nicknames, bots, activities, custom
         case globalNicknames = "global_nicknames"
     }
 }

@@ -111,8 +111,12 @@ private struct MemberRow: View {
                             .accessibilityLabel("Server owner")
                     }
                 }
-                if online, let game = store.members.activities?[user]?.name, !game.isEmpty {
-                    Text("Playing \(game)").font(.caption).foregroundStyle(p.textMuted).lineLimit(1)
+                // Their custom status, else what they're playing (the desktop's order).
+                if online, let cs = store.members.custom?[user], !cs.isEmpty {
+                    CustomStatusLine(status: cs).font(.caption).foregroundStyle(p.textMuted)
+                } else if online, let game = store.members.activities?[user]?.name, !game.isEmpty {
+                    (Text("Playing ") + Text(game).bold())
+                        .font(.caption).foregroundStyle(p.textMuted).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -121,6 +125,18 @@ private struct MemberRow: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 7)
         .contentShape(Rectangle())
+    }
+}
+
+/// A custom status: its emoji (a server's own too), then its text.
+struct CustomStatusLine: View {
+    let status: MembersInfo.CustomStatus
+    var emojiSize: CGFloat = 14
+    var body: some View {
+        HStack(spacing: 4) {
+            if let e = status.emoji, !e.isEmpty { ReactionGlyph(emoji: e, size: emojiSize) }
+            if let t = status.text, !t.isEmpty { Text(t).lineLimit(1) }
+        }
     }
 }
 

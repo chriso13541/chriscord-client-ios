@@ -94,13 +94,14 @@ Works:
 - The chat screen uses Chriscord's own header (back, channel name, search) instead of iOS's glass bar. Swipe from the left edge still goes back.
 - Tap the channel name for its members, like the desktop's member panel. It slides up from the bottom and swipes away.
   - Online people are grouped under their "shown separately" role, with offline people below.
-  - It shows role colours, BOT tags, the owner's crown, status dots and what people are playing.
+  - It shows role colours, BOT tags, the owner's crown, status dots, and people's custom status or else what they're playing.
+- Statuses are read the desktop's way. Each device's status (online / away / invisible, its game, its custom status) is sealed with the server's "@presence" key, so only members can read it. The phone opens them and merges each person's devices, so away shows as away and invisible people stay hidden. The phone doesn't send a status of its own yet, so it shows as online to others while connected.
   - A private channel lists only the people who can see it.
   - Swipe it down or tap ✕ to close.
 - Profile cards, like the desktop's. Open one by tapping someone in the members list, tapping their picture in the chat, or **See Profile** in the long-press menu. The card slides up from the bottom and scrolls.
   - Banner: their banner image, or their card colour, or a colour picked from their picture.
   - Their picture with a status dot, name, username, the owner's crown, BOT tag and **Member since**.
-  - What they're playing, About Me (links are tappable) and their roles.
+  - Their custom status, what they're playing and for how long, About Me (links are tappable) and their roles.
   - **Identity:** the start of their key, to compare in person. There's a warning if their key changed while the app was open. Unlike the desktop, the phone doesn't check chriscord.app's directory yet.
   - Someone imported from Discord and not yet claimed shows who they were there, with **This is me** to ask the owner for their messages.
 - Custom server emoji and stickers:

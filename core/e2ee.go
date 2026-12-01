@@ -415,6 +415,10 @@ func (e *e2eState) retryLocked() {
 		e.mu.Lock()
 		delete(e.locked, b)
 		e.mu.Unlock()
+		if b == presenceKeyID {
+			e.c.presenceKeysArrived() // statuses that couldn't be opened yet
+			continue
+		}
 		e.c.emit("keys", map[string]string{"board_id": b})
 		if b == cur {
 			e.c.resubscribe()

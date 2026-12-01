@@ -321,6 +321,43 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("authors: %.300s %v", authors, err)
 	}
 
+	// Encrypted statuses: alice (a desktop) says she's playing something,
+	// then goes invisible. The phone opens both and shows them.
+	desktopNewGeneration(t, alice, presenceKeyID)
+	bk, err := alice.e2.fetch(presenceKeyID)
+	if err != nil || bk.keys[bk.latest] == nil {
+		t.Fatalf("presence key: %v", err)
+	}
+	sendStatus := func(status, game string) {
+		inner, _ := json.Marshal(presencePlain{S: status, G: game, T: time.Now().UTC().Format(time.RFC3339)})
+		blob, err := sealPlain(bk.keys[bk.latest], presenceKeyID, bk.latest, textPlain{U: alice.Username(), T: string(inner)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := alice.writeJSON(map[string]string{"type": "presence", "blob": blob}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	onlineIn := func(payload, user string) bool {
+		var u struct{ Online []string }
+		json.Unmarshal([]byte(payload), &u)
+		for _, o := range u.Online {
+			if o == user {
+				return true
+			}
+		}
+		return false
+	}
+	sendStatus("idle", "Minecraft "+suffix)
+	status := phoneEv.wait(t, "users", func(p string) bool { return strings.Contains(p, "Minecraft "+suffix) })
+	if !onlineIn(status, alice.Username()) || !strings.Contains(status, `"`+alice.Username()+`":"idle"`) {
+		t.Fatalf("status not applied: %.400s", status)
+	}
+	sendStatus("invisible", "")
+	phoneEv.wait(t, "users", func(p string) bool { return !onlineIn(p, alice.Username()) && strings.Contains(p, phone.Username()) })
+	sendStatus("online", "")
+	phoneEv.wait(t, "users", func(p string) bool { return onlineIn(p, alice.Username()) })
+
 	// Profile cards: alice's card, and her key (the phone has seen her
 	// signed messages, so it knows it) matching what she'd see as her own.
 	if p, err := phone.UserProfile(alice.Username()); err != nil || !strings.Contains(p, `"member_since"`) {

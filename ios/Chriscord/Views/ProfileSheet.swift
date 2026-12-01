@@ -125,11 +125,28 @@ struct ProfileSheet: View {
             } else if card == nil {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
             }
-            if online, let game = store.members.activities?[username]?.name, !game.isEmpty {
+            if online, let act = store.members.activities?[username], !act.name.isEmpty {
                 section("Playing") {
-                    Label(game, systemImage: "gamecontroller.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(p.textStrong)
+                    HStack(spacing: 12) {
+                        Image(systemName: "gamecontroller.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(p.accent)
+                            .frame(width: 40, height: 40)
+                            .background(p.bgLight.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(act.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(p.textStrong)
+                            if let since = Message.parseDate(act.since ?? "") {
+                                // Ticks over each minute while the card's open.
+                                TimelineView(.everyMinute) { ctx in
+                                    Text(Self.playingFor(since, now: ctx.date))
+                                        .font(.caption)
+                                        .foregroundStyle(p.textMuted)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if let card {
@@ -183,6 +200,12 @@ struct ProfileSheet: View {
             }
             if shown != username {
                 Text(username).font(.subheadline).foregroundStyle(p.text)
+            }
+            if online, let cs = store.members.custom?[username], !cs.isEmpty {
+                CustomStatusLine(status: cs, emojiSize: 16)
+                    .font(.subheadline)
+                    .foregroundStyle(p.text)
+                    .padding(.top, 4)
             }
             if let since = UserCard.parseDate(card?.memberSince) {
                 Text("Member since \(since.formatted(date: .abbreviated, time: .omitted))")
@@ -271,6 +294,15 @@ struct ProfileSheet: View {
     }
 
     // MARK: Helpers
+
+    /// "For 12 minutes", "For 2 hours 5 min", like the desktop's card.
+    static func playingFor(_ since: Date, now: Date) -> String {
+        let mins = max(0, Int(now.timeIntervalSince(since) / 60))
+        if mins < 1 { return "Just started" }
+        if mins < 60 { return "For \(mins) minute\(mins == 1 ? "" : "s")" }
+        let h = mins / 60, m = mins % 60
+        return "For \(h) hour\(h == 1 ? "" : "s")" + (m > 0 ? " \(m) min" : "")
+    }
 
     /// A bio with its web links tappable.
     static func linked(_ text: String) -> AttributedString {

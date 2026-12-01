@@ -73,6 +73,7 @@ type Client struct {
 	stream  streamServer
 	uploads pendingUploads
 	search  searchState
+	pres    presenceState
 
 	cloudServer    string
 	approvalCancel chan struct{}
@@ -446,6 +447,7 @@ func (c *Client) connect(domain, serverKey, invite string) error {
 	c.domain, c.token, c.username, c.ws, c.current = domain, join.Token, join.Username, conn, ""
 	c.mu.Unlock()
 	c.e2.reset(domain + "|" + id.idHex)
+	c.presenceReset()
 	go c.e2.ensurePublished()
 	go c.reader(conn)
 	go c.sendProfileInfo()
@@ -625,16 +627,22 @@ type serverMsg struct {
 	GlobalNicknames map[string]string          `json:"global_nicknames"`
 	Bots            map[string]json.RawMessage `json:"bots"`
 	Activities      map[string]json.RawMessage `json:"activities"`
-	ID              string                     `json:"id"`
-	Content         string                     `json:"content"`
-	Username        string                     `json:"username"`
-	Typing          bool                       `json:"typing"`
-	Message         string                     `json:"message"`
-	Banned          bool                       `json:"banned"`
-	Reason          string                     `json:"reason"`
-	Emoji           string                     `json:"emoji"`
-	On              bool                       `json:"on"`
-	Pinned          bool                       `json:"pinned"`
+	// Encrypted statuses (presence.go): on "users" everyone's, per device;
+	// on "presence" one device's new one.
+	PresenceBlobs   map[string]string            `json:"presence_blobs"`
+	PresenceDevices map[string]map[string]string `json:"presence_devices"`
+	Blob            string                       `json:"blob"`
+	Conn            uint64                       `json:"conn"`
+	ID              string                       `json:"id"`
+	Content         string                       `json:"content"`
+	Username        string                       `json:"username"`
+	Typing          bool                         `json:"typing"`
+	Message         string                       `json:"message"`
+	Banned          bool                         `json:"banned"`
+	Reason          string                       `json:"reason"`
+	Emoji           string                       `json:"emoji"`
+	On              bool                         `json:"on"`
+	Pinned          bool                         `json:"pinned"`
 }
 
 func (c *Client) reader(conn *websocket.Conn) {
@@ -703,14 +711,11 @@ func (c *Client) reader(conn *websocket.Conn) {
 		case "typing":
 			c.emit("typing", map[string]interface{}{"username": m.Username, "typing": m.Typing})
 		case "users":
-			bots := make([]string, 0, len(m.Bots))
-			for u := range m.Bots {
-				bots = append(bots, u)
-			}
-			c.emit("users", map[string]interface{}{
-				"online": m.Online, "all": m.All, "statuses": m.Presence, "owner": m.Owner,
-				"nicknames": m.Nicknames, "global_nicknames": m.GlobalNicknames, "bots": bots, "activities": m.Activities,
-			})
+			c.presenceUsers(m) // opens everyone's encrypted status first (presence.go)
+		case "presence":
+			c.presenceBlob(m.Username, m.Conn, m.Blob)
+		case "presence_gone":
+			c.presenceGone(m.Username, m.Conn)
 		case "e2ee_changed":
 			c.e2.changed()
 		case "roles_updated":

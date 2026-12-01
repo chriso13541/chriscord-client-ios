@@ -19,8 +19,9 @@ import (
 
 // UserProfile is someone's card on the connected server, as JSON:
 // {"username","nickname","global_nickname","bio","tint","has_banner",
-//  "updated_at","member_since","imported":{source,name,handle,
-//  first_message,requested}|null}. tint is "" unless it's a #rrggbb colour.
+//
+//	"updated_at","member_since","imported":{source,name,handle,
+//	first_message,requested}|null}. tint is "" unless it's a #rrggbb colour.
 func (c *Client) UserProfile(username string) (string, error) {
 	var raw struct {
 		Username       string          `json:"username"`
