@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Observation
 import UIKit
 import Chriscord   // the Go core, built by scripts/build-core.sh
