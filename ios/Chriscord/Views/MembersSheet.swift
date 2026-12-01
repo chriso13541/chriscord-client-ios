@@ -11,6 +11,7 @@ struct MembersSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var allowed: [String]?   // a private channel's members
     @State private var loaded = false
+    @State private var profile: ProfileTarget?
 
     private var p: Palette { store.palette }
 
@@ -61,7 +62,8 @@ struct MembersSheet: View {
                                 .padding(.horizontal, 18)
                         }
                         ForEach(section.1, id: \.self) { user in
-                            MemberRow(user: user)
+                            Button { profile = ProfileTarget(id: user) } label: { MemberRow(user: user) }
+                                .buttonStyle(RowPressStyle(highlight: p.bgLight))
                                 .transition(.opacity)
                         }
                     }
@@ -76,6 +78,7 @@ struct MembersSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(p.bgDark)
         .presentationCornerRadius(24)
+        .sheet(item: $profile) { ProfileSheet(username: $0.id) }
         .task(id: board.id) {
             allowed = await store.channelMembers(board)
             loaded = true
@@ -124,10 +127,11 @@ private struct MemberRow: View {
 /// The desktop's status colours.
 struct StatusDot: View {
     let status: String
+    var size: CGFloat = 13
     var body: some View {
         Circle()
             .fill(color)
-            .frame(width: 13, height: 13)
+            .frame(width: size, height: size)
             .accessibilityLabel(label)
     }
     private var color: Color {

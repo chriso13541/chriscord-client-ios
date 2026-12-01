@@ -97,6 +97,12 @@ Works:
   - It shows role colours, BOT tags, the owner's crown, status dots and what people are playing.
   - A private channel lists only the people who can see it.
   - Swipe it down or tap ✕ to close.
+- Profile cards, like the desktop's. Open one by tapping someone in the members list, tapping their picture in the chat, or **See Profile** in the long-press menu. The card slides up from the bottom and scrolls.
+  - Banner: their banner image, or their card colour, or a colour picked from their picture.
+  - Their picture with a status dot, name, username, the owner's crown, BOT tag and **Member since**.
+  - What they're playing, About Me (links are tappable) and their roles.
+  - **Identity:** the start of their key, to compare in person. There's a warning if their key changed while the app was open. Unlike the desktop, the phone doesn't check chriscord.app's directory yet.
+  - Someone imported from Discord and not yet claimed shows who they were there, with **This is me** to ask the owner for their messages.
 - Custom server emoji and stickers:
   - Emoji show inline in messages, and messages made only of emoji show large and animated, like the desktop.
   - Custom reactions show their picture, and stickers show big.

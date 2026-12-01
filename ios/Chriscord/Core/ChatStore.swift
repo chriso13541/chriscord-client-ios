@@ -122,6 +122,10 @@ final class ChatStore {
     // Roles: what you're allowed to do, and name colours.
     var myPermissions = Perm.defaults
     var nameColors: [String: Color] = [:]
+    /// Everyone's roles, most senior first (for their profile card).
+    var userRoles: [String: [RoleTag]] = [:]
+    /// Set to a username to open their profile card over the chat.
+    var profileRequest: String?
 
     let core: Core
     private let bridge = EventBridge()
@@ -344,6 +348,15 @@ final class ChatStore {
             }
         }
         hoistRoles = hoist
+        var tags: [String: [RoleTag]] = [:]
+        for (user, ids) in members {
+            tags[user] = roles.filter { ids.contains(($0["id"] as? String) ?? "") }.compactMap { r in
+                guard let name = r["name"] as? String, !name.isEmpty, name != "@everyone" else { return nil }
+                let c = (r["color"] as? String) ?? ""
+                return RoleTag(name: name, color: c.hasPrefix("#") && c.count == 7 ? Color(hex: c) : nil)
+            }
+        }
+        userRoles = tags
         let version = (d["permissions_version"] as? Double).map(Int.init) ?? 0
         var perms = (d["my_permissions"] as? Double).map(Int.init) ?? Perm.defaults
         perms |= version < 2 ? Perm.legacyFree : (version < 3 ? Perm.listen : 0)
@@ -369,6 +382,40 @@ final class ChatStore {
     func status(_ user: String) -> String {
         guard isOnline(user) else { return "offline" }
         return members.statuses?[user] ?? "online"
+    }
+
+    // MARK: - Profile cards
+
+    func userCard(_ user: String) async throws -> UserCard {
+        let core = self.core
+        let json = try await background { try goCall { core.c.userProfile(user, error: $0) } }
+        guard let card = UserCard.decode(json) else { throw NSError(domain: "chriscord", code: 3, userInfo: [NSLocalizedDescriptionKey: "Couldn’t read their profile"]) }
+        return card
+    }
+
+    func userBanner(_ user: String) async -> UIImage? {
+        let core = self.core
+        // No banner comes back from Go as a thrown "nil" error.
+        guard let data = try? await background({ try core.c.userBanner(user) }) else { return nil }
+        return UIImage(data: data)
+    }
+
+    func identity(_ user: String) async -> MemberIdentity? {
+        let core = self.core
+        guard let json = try? await background({ try goCall { core.c.memberIdentity(user, error: $0) } }) else { return nil }
+        return MemberIdentity.decode(json)
+    }
+
+    /// "This is me" on an imported person's card: asks the owner for their messages.
+    func requestClaim(_ user: String) async -> Bool {
+        let core = self.core
+        do {
+            try await background { try core.c.requestClaim(user) }
+            return true
+        } catch {
+            notice = "Couldn't ask: \(error.localizedDescription)"
+            return false
+        }
     }
 
     /// Everyone who's written here (imported people too), for search's from:.
@@ -581,6 +628,8 @@ final class ChatStore {
         serverAppearance = nil
         serverBanner = nil
         nameColors = [:]
+        userRoles = [:]
+        profileRequest = nil
         myPermissions = Perm.defaults
         customEmojis = [:]
         stickers = [:]

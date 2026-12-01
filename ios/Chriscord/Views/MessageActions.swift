@@ -176,7 +176,9 @@ struct MessageActionsOverlay: View {
 
     private var messageActions: [Action] {
         let m = message
-        var out: [Action] = []
+        var out: [Action] = [Action(id: "See Profile", icon: "person.crop.circle") {
+            close { store.profileRequest = m.username }
+        }]
         if store.can(Perm.send) {
             out.append(Action(id: "Reply", icon: "arrowshape.turn.up.left") { close { onReply(m) } })
         }

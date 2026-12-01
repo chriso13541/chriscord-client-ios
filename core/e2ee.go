@@ -469,6 +469,7 @@ func (e *e2eState) pin(domain, user, idHex string) {
 	}
 	if seen {
 		log.Printf("WARNING: %s's identity key on %s changed", user, domain)
+		keyChanges.Store(domain+"\x00"+user, idHex) // shown on their profile card
 		e.c.emit("identity_changed", map[string]string{"username": user})
 	}
 	pins[domain][user] = idHex

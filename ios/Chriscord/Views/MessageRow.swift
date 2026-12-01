@@ -43,6 +43,9 @@ struct MessageRow: View {
             HStack(alignment: .top, spacing: 12) {
                 if showHeader {
                     AvatarView(username: message.username)
+                        .onTapGesture { store.profileRequest = message.username }
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityHint("Shows their profile")
                 } else {
                     Color.clear.frame(width: 38, height: 1)
                 }

@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import SwiftUI
 import Photos
 
 // The JSON shapes the Go core hands over (see core/client.go and core/e2ee.go).
@@ -210,6 +211,73 @@ struct SearchAuthor: Codable, Hashable {
         case username, messages, imported, member
         case lastAt = "last_at"
     }
+}
+
+/// Someone's profile card on the connected server (core: UserProfile).
+struct UserCard: Codable {
+    struct Imported: Codable {
+        var source: String
+        var name: String
+        var handle: String?
+        var firstMessage: String?
+        var requested: Bool?
+        enum CodingKeys: String, CodingKey {
+            case source, name, handle, requested
+            case firstMessage = "first_message"
+        }
+    }
+    var username: String
+    var nickname: String?
+    var globalNickname: String?
+    var bio: String?
+    var tint: String?
+    var hasBanner: Bool?
+    var memberSince: String?
+    var imported: Imported?
+
+    enum CodingKeys: String, CodingKey {
+        case username, nickname, bio, tint, imported
+        case globalNickname = "global_nickname"
+        case hasBanner = "has_banner"
+        case memberSince = "member_since"
+    }
+
+    /// Dates from the server, however it wrote them.
+    static func parseDate(_ s: String?) -> Date? {
+        guard let s, !s.isEmpty else { return nil }
+        if let d = Message.parseDate(s) { return d }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd"] {
+            f.dateFormat = format
+            if let d = f.date(from: s) { return d }
+        }
+        return nil
+    }
+}
+
+/// The key behind a name, for the card's Identity section (core: MemberIdentity).
+struct MemberIdentity: Codable {
+    var known: Bool
+    var isSelf: Bool
+    var fingerprint: String
+    var changed: Bool
+    enum CodingKeys: String, CodingKey {
+        case known, fingerprint, changed
+        case isSelf = "self"
+    }
+}
+
+/// One of someone's roles, for their card.
+struct RoleTag: Hashable {
+    var name: String
+    var color: Color?
+}
+
+/// Opens someone's profile card (a sheet item).
+struct ProfileTarget: Identifiable, Hashable {
+    let id: String
 }
 
 /// A role "shown separately" in the member list.

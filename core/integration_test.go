@@ -321,6 +321,26 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("authors: %.300s %v", authors, err)
 	}
 
+	// Profile cards: alice's card, and her key (the phone has seen her
+	// signed messages, so it knows it) matching what she'd see as her own.
+	if p, err := phone.UserProfile(alice.Username()); err != nil || !strings.Contains(p, `"member_since"`) {
+		t.Fatalf("profile: %s %v", p, err)
+	}
+	theirs, err := phone.MemberIdentity(alice.Username())
+	mine, err2 := alice.MemberIdentity(alice.Username())
+	if err != nil || err2 != nil || !strings.Contains(theirs, `"known":true`) || !strings.Contains(mine, `"self":true`) {
+		t.Fatalf("identity: %s / %s %v %v", theirs, mine, err, err2)
+	}
+	var a, b struct{ Fingerprint string }
+	json.Unmarshal([]byte(theirs), &a)
+	json.Unmarshal([]byte(mine), &b)
+	if a.Fingerprint == "" || a.Fingerprint != b.Fingerprint {
+		t.Fatalf("fingerprints differ: %q vs %q", a.Fingerprint, b.Fingerprint)
+	}
+	if banner, err := phone.UserBanner(alice.Username()); err != nil || banner != nil {
+		t.Fatalf("banner: %d bytes %v", len(banner), err)
+	}
+
 	// Jumping to a message: the stretch around it, decrypted.
 	if around, err := phone.MessagesAround(boardID, last.ID); err != nil || !strings.Contains(around, last.ID) || !strings.Contains(around, `"e2ee":"ok"`) {
 		t.Fatalf("around: %.300s %v", around, err)
