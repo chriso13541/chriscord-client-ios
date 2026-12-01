@@ -829,10 +829,15 @@ final class ChatStore {
                 return
             }
             let after = around.count - 1 - (around.firstIndex { $0.id == messageID } ?? around.count - 1)
+            let fresh = messages.isEmpty // a channel just opened for this jump
             messages = around
             historyLoaded = true
             reachedTop = false // scrolling up finds out
             viewingLive = after < 25 // fewer than a full half after it: that's the end
+            // In a channel that's only just opened, let its list lay the
+            // messages out first, or there's nothing yet to scroll to.
+            if fresh { try? await Task.sleep(nanoseconds: 150_000_000) }
+            guard currentBoard?.id == boardID else { return }
             highlightID = messageID
             Task {
                 try? await Task.sleep(nanoseconds: 1_300_000_000)

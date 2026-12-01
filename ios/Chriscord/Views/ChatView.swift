@@ -143,7 +143,12 @@ struct ChatView: View {
                 userScrolled = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { userScrolled = true }
+                    // Once more after it settles: a list that's still laying
+                    // out (or pinned to its bottom) can drop the first one.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        if store.highlightID == id { proxy.scrollTo(id, anchor: .center) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { userScrolled = true }
+                    }
                 }
             }
             // After sending (or Jump to present): down to the newest.
