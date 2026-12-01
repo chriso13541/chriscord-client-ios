@@ -24,11 +24,13 @@ struct ChannelPanel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         if let banner = store.serverBanner {
-                            Image(uiImage: banner)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(height: 120)
+                            // Filled into a fixed box: a scaled-to-fill image
+                            // laid out by itself asks for its full width, which
+                            // pushed the drawer wider than the screen.
+                            Color.clear
                                 .frame(maxWidth: .infinity)
+                                .frame(height: 120)
+                                .overlay { Image(uiImage: banner).resizable().scaledToFill() }
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .padding(.horizontal, 10)
                                 .padding(.top, 10)

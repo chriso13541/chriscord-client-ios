@@ -2,9 +2,10 @@ import SwiftUI
 import UIKit
 
 /// The app once you're signed in, laid out like Discord's: the chat fills
-/// the screen, and swiping right (anywhere) slides it aside to show the
-/// drawer behind: your servers down the left, and the channels of the one
-/// you're in. Tap a channel (or swipe back) to return to the chat.
+/// the screen, and swiping right (anywhere) slides it all the way off to
+/// show the drawer behind, full screen: your servers down the left, and the
+/// channels of the one you're in. Tap a channel (or swipe left) to go back
+/// to the chat.
 ///
 /// On launch it joins the auto-join server if one's set, else the server
 /// you were in last time, and opens the channel you were last in there.
@@ -16,13 +17,10 @@ struct HomeView: View {
     @State private var account = false
     @State private var options: SavedServer?
 
-    /// How much of the chat stays showing at the right with the drawer open.
-    private let peek: CGFloat = 60
-
     var body: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let openX = max(width - peek, 1)
+            let openX = max(width, 1) // the chat goes right off the screen
             let x = min(max((open ? openX : 0) + drag, 0), openX)
             let shown = x / openX // 0 = chat, 1 = drawer
             ZStack(alignment: .leading) {
@@ -43,18 +41,6 @@ struct HomeView: View {
                     // drawer. (An offset view can still be hit where it was
                     // laid out, which covered the whole drawer.)
                     .allowsHitTesting(shown < 0.02)
-                // With the drawer out, the strip of chat still showing closes
-                // it: laid out there for real, not offset.
-                if shown > 0.98, store.activeBoard != nil {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .frame(width: peek)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                        .ignoresSafeArea()
-                        .onTapGesture { setOpen(false) }
-                        .accessibilityLabel("Back to the chat")
-                        .accessibilityAddTraits(.isButton)
-                }
             }
             .gesture(DrawerPan(isOpen: open, enabled: store.activeBoard != nil,
                                onBegan: { hideKeyboard() },
