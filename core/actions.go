@@ -116,3 +116,24 @@ func (c *Client) fetchBytes(path string, limit int64) ([]byte, error) {
 	}
 	return b, err
 }
+
+// ServerIcon is a saved server's icon (nil if it has none). It doesn't
+// need you to be connected: icons are public, like on the desktop's
+// server list.
+func (c *Client) ServerIcon(domain string) ([]byte, error) {
+	if !strings.Contains(domain, "://") {
+		domain = "http://" + domain
+	}
+	resp, err := httpClient.Get(normaliseHTTP(domain) + "/api/server/icon")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+}

@@ -181,3 +181,43 @@ func TestStreamRanges(t *testing.T) {
 		t.Fatalf("bad token: %d", resp.StatusCode)
 	}
 }
+
+// AVPlayer probes with bytes=0-1, then asks for big open-ended ranges and
+// needs the whole of each answered (it can't use a shortened one).
+func TestStreamAVPlayerPattern(t *testing.T) {
+	size := 6<<20 + 333
+	plain := make([]byte, size)
+	rand.Read(plain)
+	key := make([]byte, 32)
+	rand.Read(key)
+	aead, _ := chacha20poly1305.New(key)
+	var blob bytes.Buffer
+	encryptFile(&blob, bytes.NewReader(plain), aead, 0)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "x", time.Time{}, bytes.NewReader(blob.Bytes()))
+	}))
+	defer srv.Close()
+	c := NewClient(t.TempDir())
+	c.domain, c.token = srv.URL, "tok"
+	id := c.registerFile(fileMeta{URL: "/api/files/big.e2ee", Name: "big.mp4", Mime: "video/mp4", Size: int64(size), Key: base64.StdEncoding.EncodeToString(key)})
+	u, _ := c.StreamURL(id)
+	for _, rng := range []string{"bytes=0-1", "bytes=0-", fmt.Sprintf("bytes=1000-%d", size-1)} {
+		req, _ := http.NewRequest("GET", u, nil)
+		req.Header.Set("Range", rng)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		from, to := 0, 1
+		if rng == "bytes=0-" {
+			to = size - 1
+		} else if rng != "bytes=0-1" {
+			from, to = 1000, size-1
+		}
+		if resp.StatusCode != 206 || !bytes.Equal(b, plain[from:to+1]) || resp.ContentLength != int64(to-from+1) {
+			t.Fatalf("%s: %d, got %d bytes (want %d)", rng, resp.StatusCode, len(b), to-from+1)
+		}
+	}
+}

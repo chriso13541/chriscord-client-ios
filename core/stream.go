@@ -22,11 +22,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
-
-const fileRangeCap = 4 << 20 // most bytes one answer carries (the player asks again)
 
 type streamServer struct {
 	mu     sync.Mutex
@@ -87,9 +86,10 @@ func (c *Client) serveStream(w http.ResponseWriter, r *http.Request) {
 	from, to, ranged := parseRange(r.Header.Get("Range"), size)
 	if !ranged {
 		from, to = 0, size-1
-	} else if to-from+1 > fileRangeCap {
-		to = from + fileRangeCap - 1
 	}
+	// Answer the whole range asked for: AVPlayer, unlike Chromium, doesn't
+	// cope with a shorter answer. Decryption streams, so memory stays flat,
+	// and when the player has enough it hangs up and we stop.
 	h := w.Header()
 	if e.mime != "" {
 		h.Set("Content-Type", e.mime)
@@ -121,8 +121,9 @@ func (c *Client) serveStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	if err := decryptChunks(w, body, e.aead, size, first, last, from, to); err != nil {
-		log.Printf("stream %s: %v", e.url, err) // the answer is cut short; the player retries
+	if err := decryptChunks(w, body, e.aead, size, first, last, from, to); err != nil &&
+		!errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) { // the player hanging up is normal
+		log.Printf("stream %s: %v", e.url, err)
 	}
 }
 

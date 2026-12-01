@@ -25,7 +25,7 @@ struct ServerListView: View {
                 ForEach(store.servers) { server in
                     Button { join(server) } label: {
                         HStack(spacing: 14) {
-                            ServerIcon(name: server.name)
+                            ServerIcon(name: server.name, domain: server.domain)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(server.name).font(.headline).foregroundStyle(.primary)
                                 Text(server.domain).font(.caption).foregroundStyle(.secondary)
@@ -85,13 +85,57 @@ struct ServerListView: View {
     }
 }
 
+/// A server's icon (like the desktop's server list), or its first letter.
 struct ServerIcon: View {
     let name: String
+    let domain: String
+    @Environment(ChatStore.self) private var store
+    @State private var image: UIImage?
+
     var body: some View {
-        RoundedRectangle(cornerRadius: 14)
-            .fill(AvatarView.color(for: name).gradient)
-            .frame(width: 46, height: 46)
-            .overlay(Text(String(name.prefix(1)).uppercased()).font(.title3.bold()).foregroundStyle(.white))
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(AvatarView.color(for: name).gradient)
+                    .overlay(Text(String(name.prefix(1)).uppercased()).font(.title3.bold()).foregroundStyle(.white))
+            }
+        }
+        .frame(width: 46, height: 46)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .task(id: domain) { image = await ServerIconCache.shared.icon(for: domain, core: store.core) }
+    }
+}
+
+/// Server icons, kept on disk so the list shows them straight away (and
+/// offline), refreshed from the server in the background.
+@MainActor
+final class ServerIconCache {
+    static let shared = ServerIconCache()
+    private var memory: [String: UIImage] = [:]
+    private var refreshed: Set<String> = []
+
+    private func file(_ domain: String) -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("server-icons", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent(ChatStore.safeName(domain))
+    }
+
+    func icon(for domain: String, core: Core) async -> UIImage? {
+        if memory[domain] == nil, let img = UIImage(contentsOfFile: file(domain).path) {
+            memory[domain] = img
+        }
+        if !refreshed.contains(domain) {
+            refreshed.insert(domain)
+            let path = file(domain)
+            if let data = try? await background({ try core.c.serverIcon(domain) }), let img = UIImage(data: data) {
+                memory[domain] = img
+                try? data.write(to: path)
+            } // no icon, or unreachable right now: keep whatever we had
+        }
+        return memory[domain]
     }
 }
 
@@ -104,6 +148,7 @@ struct AccountMenu: View {
     var body: some View {
         Menu {
             Section("\(store.username) · \(store.core.c.fingerprint())") {
+                Text(store.themeSource)
                 Button("Change profile picture", systemImage: "person.crop.circle") { pickingPhoto = true }
                 Button("Lock", systemImage: "lock") { store.lock() }
                 Button("Remove account from iPhone", systemImage: "trash", role: .destructive) { confirmForget = true }

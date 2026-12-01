@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import AVKit
 import Photos
+import Combine
 
 /// The full-screen picture/video viewer — the desktop's lightbox, done the
 /// iOS way: it zooms out of the thumbnail you tapped (and back into it when
@@ -188,11 +189,23 @@ private struct VideoPage: View {
             }
         }
         .task(id: attachment.id) {
+            try? AVAudioSession.sharedInstance().setCategory(.playback) // sound even with the silent switch on
             do {
                 let url = try store.streamURL(for: attachment)
-                try? AVAudioSession.sharedInstance().setCategory(.playback) // sound even with the silent switch on
                 let p = AVPlayer(url: url)
                 player = p
+                if isCurrent { p.play() }
+                // If streaming doesn't work out, download it and play that.
+                guard let item = p.currentItem else { return }
+                for await status in item.publisher(for: \.status).values {
+                    if status == .readyToPlay { return }
+                    if status == .failed {
+                        print("video: streaming failed (\(item.error?.localizedDescription ?? "?")), downloading instead")
+                        break
+                    }
+                }
+                let local = try await store.fileURL(for: attachment)
+                p.replaceCurrentItem(with: AVPlayerItem(url: local))
                 if isCurrent { p.play() }
             } catch {
                 self.error = error.localizedDescription

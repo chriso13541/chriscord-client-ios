@@ -222,6 +222,7 @@ final class ChatStore {
         }
         ownAppearance = (obj["appearance"] as? [String: Any]).map { Appearance(settings: $0) } ?? .default
         useOwnTheme = (obj["appearanceOverride"] as? Bool) ?? false
+        print("theme: own — base \(ownAppearance.base ?? "default"), accent \(ownAppearance.accent ?? "default"), background \(ownAppearance.image == nil ? "none" : "yes"), use own on servers: \(useOwnTheme)")
         refreshLook()
     }
 
@@ -250,6 +251,7 @@ final class ChatStore {
             banner = UIImage(data: d)
         }
         guard connectedDomain == domain else { return }
+        print("theme: server — \(server == nil ? "default look" : "base \(server?.base ?? "default"), background \(server?.image == nil ? "none" : "yes")"), banner \(banner == nil ? "none" : "yes")")
         serverAppearance = server
         serverBanner = banner
         refreshLook()
@@ -260,6 +262,17 @@ final class ChatStore {
         guard a != appearance else { return }
         appearance = a
         palette = Palette(a)
+    }
+
+    /// One line for the account menu: where the look you're seeing comes from.
+    var themeSource: String {
+        if core.c.clientSettings().isEmpty {
+            return "No desktop theme on this iPhone yet — import your account key or sign in again to bring it over"
+        }
+        let showingServer = connectedDomain != nil && !useOwnTheme && serverAppearance != nil
+        let a = showingServer ? serverAppearance! : ownAppearance
+        let bg = a.image == nil ? "no background" : "with background"
+        return showingServer ? "Showing this server's theme (\(bg))" : "Showing your desktop theme (\(bg))"
     }
 
     func setUseOwnTheme(_ on: Bool) {
