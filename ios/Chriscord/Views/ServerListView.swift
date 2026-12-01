@@ -2,151 +2,99 @@ import SwiftUI
 import PhotosUI
 import Chriscord
 
-enum Route: Hashable {
-    case server(String)
-    case channel(Board)
-}
-
-/// Your saved servers (the desktop's server list). Tap one to join it;
-/// long-press to remove it.
-struct ServerListView: View {
+/// Your servers down the left of the drawer (Discord's rail): your
+/// picture (your account) at the top, then each server's icon, then + to
+/// add one. Tap a server to join it; hold one for its options (auto-join,
+/// remove).
+struct ServerRail: View {
+    let onAccount: () -> Void
+    let onAdd: () -> Void
+    let onPick: (SavedServer) -> Void
+    let onOptions: (SavedServer) -> Void
     @Environment(ChatStore.self) private var store
-    @State private var path: [Route] = []
-    @State private var adding = false
-    @State private var account = false
-    @State private var joiningDomain: String?
-    @State private var removing: SavedServer?
 
     var body: some View {
-        NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                ScreenHeader(title: "Servers") {
-                    Button { account = true } label: {
-                        AvatarView(username: store.username.isEmpty ? "?" : store.username, size: 36)
-                            .overlay(Circle().strokeBorder(store.palette.border, lineWidth: 1))
-                    }
-                    .buttonStyle(ChromePressStyle())
-                    .accessibilityLabel("Your account")
-                } trailing: {
-                    CircleButton(icon: "add", label: "Add a server") { adding = true }
+        let p = store.palette
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 10) {
+                Button(action: onAccount) {
+                    AvatarView(username: store.username.isEmpty ? "?" : store.username, size: 48)
+                        .overlay(Circle().strokeBorder(p.border, lineWidth: 1))
                 }
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        if store.servers.isEmpty {
-                            EmptyState(icon: "dns", title: "No servers yet",
-                                       text: "Add one with its address or an invite link.")
-                        }
-                        ForEach(store.servers) { server in
-                            ServerRow(server: server,
-                                      joining: joiningDomain == server.domain,
-                                      connected: store.connectedDomain == server.domain,
-                                      open: { if joiningDomain == nil { join(server) } },
-                                      remove: { removing = server })
-                        }
-                        // The desktop's dashed "Add a server" button.
-                        Button { adding = true } label: {
-                            IconLabel("Add a server", icon: "add", size: 20)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(store.palette.textMuted)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 54)
-                                .overlay(RoundedRectangle(cornerRadius: 12)
-                                    .strokeBorder(store.palette.border, style: StrokeStyle(lineWidth: 2, dash: [6, 4])))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(ChromePressStyle())
-                        .padding(.top, 4)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 24)
+                .buttonStyle(ChromePressStyle())
+                .accessibilityLabel("Your account")
+                Capsule().fill(p.border).frame(width: 32, height: 2).padding(.vertical, 2)
+                ForEach(store.servers) { server in
+                    RailItem(server: server,
+                             selected: store.connectedDomain?.lowercased() == server.domain.lowercased(),
+                             open: { onPick(server) },
+                             hold: { onOptions(server) })
                 }
-            }
-            .background(ThemeBackground(kind: .panel))
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .server: ChannelListView(path: $path)
-                case .channel(let board): ChatView(board: board)
+                Button(action: onAdd) {
+                    Icon("add", size: 26)
+                        .foregroundStyle(Color.ccGreen)
+                        .frame(width: 48, height: 48)
+                        .background(p.bgMid, in: Circle())
                 }
+                .buttonStyle(ChromePressStyle())
+                .accessibilityLabel("Add a server")
             }
-            .onChange(of: store.navigateRequest) { _, target in
-                guard let target, let domain = store.connectedDomain else { return }
-                store.navigateRequest = nil
-                path = [.server(domain), .channel(target)]
-            }
-            .sheet(isPresented: $adding) {
-                AddServerSheet { domain in path = [.server(domain)] }
-            }
-            .sheet(isPresented: $account) { AccountSheet() }
-            .chriscordConfirm(isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                              title: "Remove \(removing?.name ?? "this server")?",
-                              message: "It comes off this iPhone’s list. You can add it again any time.",
-                              confirm: "Remove server", destructive: true) {
-                if let s = removing { store.removeServer(s) }
-            }
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
         }
-    }
-
-    private func join(_ server: SavedServer) {
-        if store.connectedDomain == server.domain, !store.rooms.isEmpty {
-            path = [.server(server.domain)]
-            return
-        }
-        joiningDomain = server.domain
-        Task {
-            defer { joiningDomain = nil }
-            do {
-                try await store.connect(to: server.domain)
-                path = [.server(server.domain)]
-            } catch {
-                store.notice = "\(server.name): \(error.localizedDescription)"
-            }
-        }
+        .frame(width: 72)
+        .background(p.bgDarkest)
     }
 }
 
-/// One saved server: its icon, name and address, and whether you're on it.
-private struct ServerRow: View {
+/// One server on the rail: its icon (a circle, squarer when you're in it),
+/// a pill at the edge for the one you're in, and a bolt if it auto-joins.
+private struct RailItem: View {
     let server: SavedServer
-    let joining: Bool
-    let connected: Bool
+    let selected: Bool
     let open: () -> Void
-    let remove: () -> Void
+    let hold: () -> Void
     @Environment(ChatStore.self) private var store
     @State private var pressing = false
 
     var body: some View {
-        let p = store.palette
-        HStack(spacing: 14) {
-            ServerIcon(name: server.name, domain: server.domain)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(server.name).font(.headline).foregroundStyle(p.textStrong).lineLimit(1)
-                Text(server.domain).font(.caption).foregroundStyle(p.textMuted).lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            if joining {
-                Spinner(size: 20)
-            } else if connected {
-                StatusDot(status: "online", size: 10)
-            }
-            Icon("chevron_right", size: 20).foregroundStyle(p.textMuted)
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(store.palette.textStrong)
+                .frame(width: 5, height: selected ? 40 : 0)
+                .offset(x: -14)
+            ServerIcon(name: server.name, domain: server.domain, size: 48, radius: selected ? 16 : 24)
+                .overlay {
+                    if store.joiningDomain?.lowercased() == server.domain.lowercased() {
+                        Color.black.opacity(0.5).clipShape(Circle())
+                        Spinner(size: 20, color: .white)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if store.isAutoJoin(server) {
+                        Icon("bolt", size: 12)
+                            .foregroundStyle(.white)
+                            .frame(width: 18, height: 18)
+                            .background(store.palette.accent, in: Circle())
+                            .overlay(Circle().strokeBorder(store.palette.bgDarkest, lineWidth: 2))
+                            .offset(x: 3, y: 3)
+                    }
+                }
         }
-        .padding(12)
-        .background(pressing ? p.bgLight : p.bgMid.opacity(store.appearance.image == nil ? 1 : 0.88),
-                    in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(connected ? p.accent.opacity(0.5) : p.border, lineWidth: 1))
-        .contentShape(RoundedRectangle(cornerRadius: 12))
-        .scaleEffect(pressing ? 0.98 : 1)
-        .animation(.spring(response: 0.25, dampingFraction: 0.75), value: pressing)
-        // Tap to open; hold to remove (one or the other, never both).
+        .frame(width: 48, height: 48)
+        .scaleEffect(pressing ? 0.92 : 1)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: selected)
+        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: pressing)
+        .contentShape(Rectangle())
         .onTapGesture(perform: open)
         .onLongPressGesture(minimumDuration: 0.45) {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            remove()
+            hold()
         } onPressingChanged: { pressing = $0 }
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint("Long-press to remove")
-        .accessibilityAction(named: "Remove") { remove() }
+        .accessibilityElement()
+        .accessibilityLabel(server.name)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(named: "Options") { hold() }
     }
 }
 
@@ -154,6 +102,8 @@ private struct ServerRow: View {
 struct ServerIcon: View {
     let name: String
     let domain: String
+    var size: CGFloat = 46
+    var radius: CGFloat = 14
     @Environment(ChatStore.self) private var store
     @State private var image: UIImage?
 
@@ -162,14 +112,21 @@ struct ServerIcon: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(AvatarView.color(for: name).gradient)
-                    .overlay(Text(String(name.prefix(1)).uppercased()).font(.title3.bold()).foregroundStyle(.white))
+                Rectangle()
+                    .fill(store.palette.bgMid)
+                    .overlay(Text(initials).font(.system(size: size * 0.34, weight: .bold)).foregroundStyle(store.palette.textStrong))
             }
         }
-        .frame(width: 46, height: 46)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .task(id: domain) { image = await ServerIconCache.shared.icon(for: domain, core: store.core) }
+    }
+
+    /// Like Discord's: the first letters of the first few words.
+    private var initials: String {
+        let words = name.split(whereSeparator: { $0 == " " || $0 == "-" || $0 == "_" })
+        let letters = words.prefix(4).compactMap(\.first).map(String.init).joined()
+        return letters.isEmpty ? "?" : letters
     }
 }
 

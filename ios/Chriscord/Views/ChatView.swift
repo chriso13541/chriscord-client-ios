@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ChatView: View {
     let board: Board
+    /// Shows the servers and channels (the menu button; swiping does too).
+    var openDrawer: () -> Void = {}
     @Environment(ChatStore.self) private var store
     @State private var draft = ""
     @State private var replyingTo: Message?
@@ -17,7 +19,6 @@ struct ChatView: View {
     @State private var pickingEmoji = false
     @State private var showingMembers = false
     @State private var searching = false
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 0) {
@@ -64,10 +65,11 @@ struct ChatView: View {
 
     // MARK: Header
 
-    /// Back, the channel name (tap: its members, like Discord), search.
+    /// Servers and channels, the channel name (tap: its members, like
+    /// Discord), search.
     private var header: some View {
         HStack(spacing: 10) {
-            CircleButton(icon: "arrow_back", label: "Back") { dismiss() }
+            CircleButton(icon: "menu", label: "Servers and channels", action: openDrawer)
             Spacer(minLength: 0)
             Button { showingMembers = true } label: {
                 HStack(spacing: 4) {

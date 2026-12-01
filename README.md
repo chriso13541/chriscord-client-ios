@@ -92,7 +92,11 @@ Works:
   - Typing understands `from:`, `has:` and `in:` with suggestions, like Discord's app. Tap **from:** and pick a person, for example, and it becomes a highlighted chip in the search box (✕ removes it).
   - The **from:** list is everyone who's ever written in a channel you can read, not just current members. That includes people whose history was imported from Discord, labelled "imported", with the most recent writers first.
 - Jumping to a message highlights it briefly. Sending a message (or a sticker) while you're looking at older history takes you back to the latest messages.
-- The chat screen uses Chriscord's own header (back, channel name, search) instead of iOS's glass bar. Swipe from the left edge still goes back.
+- The app is laid out like Discord's. The chat fills the screen; swipe right anywhere (or tap the menu button) to slide it aside and see the drawer: your servers down the left, and the channels of the server you're in. Tap a channel, tap the strip of chat, or swipe left to go back.
+  - When the app opens it joins your **auto-join** server if you've set one, otherwise the server you were in last time, and opens the channel you were last in there. If you left the server before closing the app, it opens on the drawer with nothing joined.
+  - **Auto-join** works like the desktop's bolt: one server per account, saved on this iPhone. Hold a server's icon (or tap its name above the channels) for its options: auto-join, your own theme there, or removing it from the list. A bolt on its icon shows which one it is.
+  - **Leave** (top left of the channel list) disconnects you, so you go offline there, like the desktop's ✕. You hold it for 2 seconds while a red ring fills, so you can't leave by accident.
+- The chat's own header has the menu button, the channel name and search, instead of iOS's glass bar.
 - Tap the channel name for its members, like the desktop's member panel. It slides up from the bottom and swipes away.
   - Online people are grouped under their "shown separately" role, with offline people below.
   - It shows role colours, BOT tags, the owner's crown, status dots, and people's custom status or else what they're playing.
@@ -113,10 +117,10 @@ Works:
   - Pictures are cached on disk, so they load once per server.
 - Themes, from the desktop:
   - Your own theme (theme colour, accent, background picture with blur and dim) comes over with your account key or chriscord.app sign-in.
-  - On a server with its own theme you see that one, unless you switch on "Use my own theme" (the palette button on the channel list).
+  - On a server with its own theme you see that one, unless you switch on "Use my own theme" (tap the server's name above its channels).
   - Server banners show above the channel list, and names take their role colour.
 - Adding a server by address + join key, or by invite link.
-- The server list, plus the rooms and channels on each server.
+- Your servers on the rail, plus the rooms and channels on each server.
 - Loading history, with "load older" when you scroll up.
 - Live messages, edits, deletes and typing indicators.
 - Replies, and showing reactions.
@@ -137,7 +141,7 @@ The app is meant to look like the desktop client, not like a stock iOS app:
 
 - **Icons** are Google's Material Symbols (Outlined, weight 400): the same set and version as the desktop's sprite (github.com/google/material-design-icons @ bd8cb85, Apache 2.0, see `licenses/material-symbols-LICENSE.txt`). They live in `ios/Chriscord/Assets.xcassets/Icons` as `mi-<name>` and are drawn with `Icon("name", size:)`. To add one, add its name to the list in the script that made them, or copy the desktop sprite's `<symbol>` path into a new imageset.
 - **Controls** come from `Views/Kit.swift`, drawn after the desktop's CSS: the spinner, the green switch, primary/ghost/danger buttons, labelled inputs with an accent focus border, tabs, search boxes, empty states, and the modal (in place of iOS alerts and action sheets).
-- Every screen uses Chriscord's own headers and round buttons instead of iOS navigation bars and toolbars. Swipe from the left edge still goes back.
+- Every screen uses Chriscord's own headers and round buttons instead of iOS navigation bars and toolbars.
 - What's still iOS's own: the keyboard, the system photo picker and Files browser, the share sheet, and the "Select more photos" screen. Apps can't restyle those.
 
 ## Video streaming

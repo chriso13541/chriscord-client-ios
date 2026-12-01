@@ -98,6 +98,14 @@ final class ChatStore {
     var openMediaRequest: String?
     /// Asks the server screen to open this channel (from a search result).
     var navigateRequest: Board?
+    /// The channel the chat shows (it stays put while the drawer's open).
+    var activeBoard: Board?
+    /// The server joined by itself when the app opens: one at most, like
+    /// the desktop's bolt. Saved per account on this iPhone.
+    var autoJoinDomain: String?
+    /// The server being joined from the rail (its icon spins).
+    var joiningDomain: String?
+    @ObservationIgnored private var resumeTried = false
 
     /// false while looking at an older stretch of a channel (after jumping
     /// to a search result): new messages wait, and "Jump to present" shows.
@@ -226,6 +234,7 @@ final class ChatStore {
     }
 
     func forgetAccount() {
+        resumeTried = false
         wantConnected = false
         Keychain.deleteSeed()
         core.c.forgetAccount()
@@ -235,6 +244,7 @@ final class ChatStore {
     }
 
     func lock() {
+        resumeTried = false
         wantConnected = false
         Keychain.deleteSeed()
         core.c.disconnect()
@@ -245,6 +255,7 @@ final class ChatStore {
 
     private func didUnlock(_ name: String) {
         username = name
+        autoJoinDomain = UserDefaults.standard.string(forKey: placeKey("autoJoin"))
         reloadServers()
         loadOwnAppearance()
         phase = .ready
@@ -569,6 +580,7 @@ final class ChatStore {
         wantConnected = true
         connectedDomain = core.c.domain()
         username = core.c.username()
+        rememberServer()
         reloadServers()
         refreshLook()
         Task { await loadServerLook() }
@@ -589,6 +601,7 @@ final class ChatStore {
         wantConnected = true
         connectedDomain = core.c.domain()
         username = core.c.username()
+        rememberServer()
         reloadServers()
         refreshLook()
         Task { await loadServerLook() }
@@ -605,16 +618,92 @@ final class ChatStore {
     }
 
     func removeServer(_ s: SavedServer) {
+        if same(connectedDomain, s.domain) { leaveServer() }
+        if isAutoJoin(s) { setAutoJoin(s, false, quietly: true) }
+        UserDefaults.standard.removeObject(forKey: placeKey("lastChannel:" + s.domain.lowercased()))
         core.c.removeServer(s.domain)
         reloadServers()
     }
 
+    /// Disconnects (the desktop's ✕): you show as offline there, and the app
+    /// won't rejoin it by itself next time (unless it's set to auto-join).
     func leaveServer() {
         wantConnected = false
         core.c.disconnect()
         resetServerState()
         connectedDomain = nil
+        UserDefaults.standard.removeObject(forKey: placeKey("lastServer"))
         refreshLook()
+    }
+
+    // MARK: - Where you were (Discord's flow)
+
+    /// Per-account keys for what's remembered on this iPhone.
+    private func placeKey(_ what: String) -> String { what + ":" + core.c.fingerprint() }
+
+    private func same(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return false }
+        return a.lowercased() == b.lowercased()
+    }
+
+    private func rememberServer() {
+        guard let d = connectedDomain else { return }
+        UserDefaults.standard.set(d, forKey: placeKey("lastServer"))
+    }
+
+    func isAutoJoin(_ s: SavedServer) -> Bool { same(autoJoinDomain, s.domain) }
+
+    func setAutoJoin(_ s: SavedServer, _ on: Bool, quietly: Bool = false) {
+        autoJoinDomain = on ? s.domain : nil
+        if on {
+            UserDefaults.standard.set(s.domain, forKey: placeKey("autoJoin"))
+        } else {
+            UserDefaults.standard.removeObject(forKey: placeKey("autoJoin"))
+        }
+        if !quietly { notice = on ? "\(s.name) will open when the app starts" : "Auto-join turned off" }
+    }
+
+    /// Shows a channel in the chat, and remembers it as this server's last.
+    func select(_ board: Board) {
+        activeBoard = board
+        if let d = connectedDomain {
+            UserDefaults.standard.set(board.id, forKey: placeKey("lastChannel:" + d.lowercased()))
+        }
+    }
+
+    /// The text channel you were last in on the connected server, else its first.
+    func lastBoard() -> Board? {
+        guard let d = connectedDomain else { return nil }
+        let boards = rooms.filter { !$0.isVoice }.flatMap(\.boards)
+        let id = UserDefaults.standard.string(forKey: placeKey("lastChannel:" + d.lowercased()))
+        return boards.first { $0.id == id } ?? boards.first
+    }
+
+    /// Joins a server from the rail and puts its last channel behind the drawer.
+    func switchServer(to s: SavedServer) async -> Bool {
+        joiningDomain = s.domain
+        defer { joiningDomain = nil }
+        do {
+            try await connect(to: s.domain)
+            if let b = lastBoard() { select(b) }
+            return true
+        } catch {
+            notice = "\(s.name): \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    /// Once per sign-in: the auto-join server if there is one, else the one
+    /// you were in last time (unless you left it), at its last channel.
+    /// True when a channel's showing.
+    func resumeOnLaunch() async -> Bool {
+        guard !resumeTried else { return false }
+        resumeTried = true
+        let last = UserDefaults.standard.string(forKey: placeKey("lastServer"))
+        guard let target = servers.first(where: { isAutoJoin($0) }) ?? servers.first(where: { same($0.domain, last) })
+        else { return false }
+        guard await switchServer(to: target) else { return false }
+        return activeBoard != nil
     }
 
     func loadRooms() async throws {
@@ -638,6 +727,7 @@ final class ChatStore {
         hoistRoles = [:]
         rooms = []
         currentBoard = nil
+        activeBoard = nil
         messages = []
         historyLoaded = false
         reachedTop = false
@@ -1033,6 +1123,7 @@ final class ChatStore {
             notice = "You were removed from this server."
             resetServerState()
             connectedDomain = nil
+            UserDefaults.standard.removeObject(forKey: placeKey("lastServer"))
         case "disconnected":
             if wantConnected, let domain = connectedDomain,
                UIApplication.shared.applicationState == .active {

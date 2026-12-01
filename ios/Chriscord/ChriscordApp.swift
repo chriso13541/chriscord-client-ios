@@ -35,7 +35,7 @@ struct RootView: View {
             case .locked(let username):
                 UnlockView(username: username)
             case .ready:
-                ServerListView()
+                HomeView()
             }
         }
         .overlay(alignment: .top) { NoticeBanner() }
