@@ -27,9 +27,16 @@ struct RootView: View {
         Group {
             switch store.phase {
             case .loading:
-                Spinner(size: 28)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(store.palette.bgDark)
+                // Picks up from the launch screen: same colour, the logo in
+                // the same place (the middle of the whole screen), then a
+                // spinner underneath while the account unlocks.
+                ZStack {
+                    Color("LaunchBackground")
+                    Logo(size: 120, shadow: false)
+                    Spinner(size: 24)
+                        .offset(y: 100)
+                }
+                .ignoresSafeArea()
             case .needsAccount:
                 OnboardingView()
             case .locked(let username):

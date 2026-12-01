@@ -64,14 +64,15 @@ struct OnboardingView: View {
 /// The Chriscord logo (the app icon), rounded.
 struct Logo: View {
     var size: CGFloat = 80
+    var shadow = true
     var body: some View {
         Image("Logo")
             .resizable()
             .interpolation(.high)
             .scaledToFit()
             .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
-            .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.24))
+            .shadow(color: .black.opacity(shadow ? 0.35 : 0), radius: 14, y: 6)
             .accessibilityHidden(true)
     }
 }
