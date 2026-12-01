@@ -16,6 +16,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"image"
 	pngenc "image/png"
 	"net/http"
@@ -250,6 +252,59 @@ func TestIntegration(t *testing.T) {
 	}
 	if err := phone.SendMessage(boardID, "", "", `["up1"]`); err == nil {
 		t.Fatal("an upload was sent twice")
+	}
+
+	// A video sent from the phone, big enough to span many chunks, played
+	// back through the streaming server the way AVPlayer asks for it (a
+	// probe, then scattered and open-ended ranges), on both ends.
+	vid := make([]byte, 30<<20+12345)
+	rand.Read(vid)
+	vidPath := t.TempDir() + "/clip.mp4"
+	os.WriteFile(vidPath, vid, 0600)
+	if _, err := phone.UploadFile("vid1", vidPath, "clip.mp4"); err != nil {
+		t.Fatalf("video upload: %v", err)
+	}
+	if err := phone.SendMessage(boardID, "", "", `["vid1"]`); err != nil {
+		t.Fatal(err)
+	}
+	for who, ev := range map[string]*recorder{"alice": aliceEv, "phone": phoneEv} {
+		c := alice
+		if who == "phone" {
+			c = phone
+		}
+		got := ev.wait(t, "message", func(p string) bool { return strings.Contains(p, "clip.mp4") })
+		var vm message
+		json.Unmarshal([]byte(got), &vm)
+		if len(vm.Attachments) != 1 || vm.Attachments[0].Size != int64(len(vid)) || vm.Attachments[0].Mime != "video/mp4" {
+			t.Fatalf("%s got video message: %.300s", who, got)
+		}
+		u, err := c.StreamURL(vm.Attachments[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := int64(len(vid))
+		ranges := [][2]int64{{0, 1}, {0, -1}, {n - 8, n - 1}, {1 << 20, 9<<20 + 7}, {65535, 65537},
+			{12 << 20, -1}, {n - 70000, -1}, {3<<20 + 1, 3<<20 + 1}}
+		for _, r := range ranges {
+			req, _ := http.NewRequest("GET", u, nil)
+			want := vid[r[0]:]
+			if r[1] >= 0 {
+				req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", r[0], r[1]))
+				want = vid[r[0] : r[1]+1]
+			} else {
+				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", r[0]))
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s stream %v: %v", who, r, err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != 206 || !bytes.Equal(body, want) {
+				t.Fatalf("%s stream %v: HTTP %d, %d bytes (want %d), err %v, same=%v",
+					who, r, resp.StatusCode, len(body), len(want), err, bytes.Equal(body, want))
+			}
+		}
 	}
 
 	// Custom emoji: listed, image fetched (then from the cache), usable as

@@ -4,6 +4,7 @@ import Photos
 import PhotosUI
 import SwiftUI
 import AVFoundation
+import CoreMedia
 import ImageIO
 import UniformTypeIdentifiers
 import CoreTransferable
@@ -11,9 +12,13 @@ import CoreTransferable
 /// Turns what you picked into files friends' desktops can show inline:
 /// - HEIC photos → JPEG (Chromium can't show HEIC), turned upright, at most
 ///   4096px on the long side. PNG, JPEG and GIF (animated) go as they are.
-/// - Videos → H.264 MP4 at up to 1080p (iPhones record HEVC .mov, which
-///   most desktops can't play inline). Like the desktop app, the
-///   converting happens on the sender's side.
+/// - Videos that are already H.264 (with AAC sound) at up to 1080p go as
+///   they are: a .mp4 untouched, a .mov just rewrapped as .mp4. Anything
+///   else (iPhones record HEVC, often 4K) → H.264 MP4 at up to 1080p, which
+///   desktops can play inline. Like the desktop app, the converting happens
+///   on the sender's side. (Re-encoding a video that didn't need it could
+///   freeze after a couple of seconds: MP4s made by other tools often have
+///   timing that iOS's converter mishandles.)
 enum MediaExporter {
     static func tempDir() -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("outgoing", isDirectory: true)
@@ -58,6 +63,22 @@ enum MediaExporter {
     }
 
     private static func exportVideo(_ asset: PHAsset, name: String) async throws -> (URL, String) {
+        // The file itself (the edited one if it was trimmed in Photos), so
+        // a video that's fine as it is can go untouched. Not slow-motion:
+        // its file is the full-speed recording, the slowing is done on play.
+        let resources = PHAssetResource.assetResources(for: asset)
+        if !asset.mediaSubtypes.contains(.videoHighFrameRate),
+           let res = resources.first(where: { $0.type == .fullSizeVideo }) ?? resources.first(where: { $0.type == .video }) {
+            let copy = tempURL(res.originalFilename)
+            let opts = PHAssetResourceRequestOptions()
+            opts.isNetworkAccessAllowed = true // it may be in iCloud
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                PHAssetResourceManager.default().writeData(for: res, toFile: copy, options: opts) { error in
+                    if let error { cont.resume(throwing: error) } else { cont.resume() }
+                }
+            }
+            return try await prepareVideo(fileAt: copy, name: name)
+        }
         let opts = PHVideoRequestOptions()
         opts.isNetworkAccessAllowed = true
         opts.deliveryMode = .highQualityFormat
@@ -97,8 +118,11 @@ enum MediaExporter {
     }
 
     static func transcode(_ asset: AVAsset, name: String) async throws -> (URL, String) {
+        try await export(asset, preset: AVAssetExportPreset1920x1080, name: name) // H.264
+    }
+
+    private static func export(_ asset: AVAsset, preset: String, name: String) async throws -> (URL, String) {
         let out = tempURL(baseName(name) + ".mp4")
-        let preset = AVAssetExportPreset1920x1080 // H.264
         guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
             throw NSError(domain: "chriscord", code: 2, userInfo: [NSLocalizedDescriptionKey: "This video can't be converted"])
         }
@@ -107,12 +131,54 @@ enum MediaExporter {
         return (out, out.lastPathComponent)
     }
 
+    /// A video file of our own (a copy in the outgoing folder): sent as it
+    /// is if desktops can already play it, else converted. The copy goes
+    /// once something new has been made from it.
+    static func prepareVideo(fileAt url: URL, name: String) async throws -> (URL, String) {
+        let asset = AVURLAsset(url: url)
+        let ext = url.pathExtension.lowercased()
+        let result: (URL, String)
+        if await isWebReady(asset) {
+            if ext == "mp4" || ext == "m4v" {
+                return (url, baseName(name) + ".mp4") // untouched
+            }
+            // H.264 in a .mov: the same frames and sound, rewrapped.
+            result = try await export(asset, preset: AVAssetExportPresetPassthrough, name: name)
+        } else {
+            result = try await transcode(asset, name: name)
+        }
+        if url.path.hasPrefix(tempDir().path) {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
+        return result
+    }
+
+    /// Already what desktops play inline: one H.264 picture at up to 1080p,
+    /// and AAC sound (or none).
+    static func isWebReady(_ asset: AVAsset) async -> Bool {
+        do {
+            let videos = try await asset.loadTracks(withMediaType: .video)
+            guard videos.count == 1, let v = videos.first,
+                  let fd = try await v.load(.formatDescriptions).first,
+                  CMFormatDescriptionGetMediaSubType(fd) == kCMVideoCodecType_H264 else { return false }
+            let size = try await v.load(.naturalSize)
+            guard max(abs(size.width), abs(size.height)) <= 1920, min(abs(size.width), abs(size.height)) <= 1080 else { return false }
+            for a in try await asset.loadTracks(withMediaType: .audio) {
+                guard let af = try await a.load(.formatDescriptions).first,
+                      CMFormatDescriptionGetMediaSubType(af) == kAudioFormatMPEG4AAC else { return false }
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     // MARK: The system photo picker (needs no permission)
 
     static func export(_ item: PhotosPickerItem) async throws -> (URL, String) {
         if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
             guard let movie = try await item.loadTransferable(type: PickedMovie.self) else { throw CocoaError(.fileReadUnknown) }
-            return try await transcode(AVURLAsset(url: movie.url), name: movie.url.lastPathComponent)
+            return try await prepareVideo(fileAt: movie.url, name: movie.url.lastPathComponent)
         }
         guard let data = try await item.loadTransferable(type: Data.self) else { throw CocoaError(.fileReadUnknown) }
         let type = item.supportedContentTypes.first

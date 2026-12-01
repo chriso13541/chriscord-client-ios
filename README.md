@@ -76,7 +76,8 @@ Works:
   - The tray shows your recent photos and videos. iOS asks the first time, and you can give Chriscord just the photos you pick or your whole library; **Manage** changes that later.
   - **Photos** (the system picker, which needs no access) and **Files** are there too.
   - Files are encrypted on the phone as they upload, exactly like the desktop.
-  - HEIC photos are sent as JPEG and videos as H.264 MP4, so they show inline on the desktop.
+  - HEIC photos are sent as JPEG, so they show inline on the desktop.
+  - A video that's already H.264 (with AAC sound) at up to 1080p is sent as it is, or just rewrapped from .mov to .mp4. Anything else (iPhone HEVC, 4K) is converted to H.264 MP4 at up to 1080p. Re-encoding videos that didn't need it could freeze them after a couple of seconds.
 - Long-press a message for Chriscord's own menu, which replaces iOS's glass one:
   - A themed panel springs up with a preview of the message.
   - Quick reactions: your recent ones, including server emoji, plus a full picker.
