@@ -164,11 +164,11 @@ struct SearchView: View {
             header
             filters
             Rectangle().fill(p.border).frame(height: 1)
+            // Above the results, pushing them down, never over them.
+            if focused && !suggestions.isEmpty { suggestionList }
             results
-                .overlay(alignment: .top) {
-                    if focused && !suggestions.isEmpty { suggestionList }
-                }
         }
+        .animation(.easeOut(duration: 0.18), value: focused && !suggestions.isEmpty)
         .background(ThemeBackground(kind: .panel))
         .onAppear { focused = true }
         .task { authors = await store.searchAuthors() }
@@ -238,7 +238,7 @@ struct SearchView: View {
             if Self.kinds.contains(where: { $0.key == k }) { has.insert(k); return true }
         case "in":
             if let b = textChannels.first(where: { $0.name.lowercased() == v }) {
-                scope = b.id == board.id ? .current : .channel(b); return true
+                scope = .channel(b); return true
             }
         default: break
         }
@@ -290,7 +290,7 @@ struct SearchView: View {
             let q = String(lw.dropFirst(3)).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
             return textChannels.filter { q.isEmpty || $0.name.lowercased().contains(q) }.prefix(8).map { b in
                 Suggestion(id: "in:" + b.id, label: token("in: ", "#" + b.name), icon: "number") {
-                    scope = b.id == board.id ? .current : .channel(b); text = dropLastWord()
+                    scope = .channel(b); text = dropLastWord()
                 }
             }
         }
@@ -298,7 +298,10 @@ struct SearchView: View {
         let options: [(String, String, String)] = [
             ("from:", "user", "person"), ("has:", "link, image, video or file", "paperclip"), ("in:", "channel", "number"),
         ]
-        return options.filter { lw.isEmpty || $0.0.hasPrefix(lw) }.map { o in
+        // With an empty word they're offered only before anything's entered;
+        // after that typing f/h/i brings them back (and the chips row is there).
+        let fresh = text.trimmingCharacters(in: .whitespaces).isEmpty && !hasFilters
+        return options.filter { lw.isEmpty ? fresh : $0.0.hasPrefix(lw) }.map { o in
             Suggestion(id: o.0, label: token(o.0, " "), detail: o.1, icon: o.2) {
                 text = dropLastWord() + o.0
             }
@@ -347,7 +350,7 @@ struct SearchView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(p.border, lineWidth: 1))
         .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
         .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.vertical, 8)
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
@@ -373,7 +376,7 @@ struct SearchView: View {
                             .frame(minWidth: 140)
                     }
                 }
-                if !text.isEmpty || !from.isEmpty || !has.isEmpty {
+                if !text.isEmpty || hasFilters {
                     Button {
                         text = ""; from = ""; has = []; scope = .current
                     } label: {
@@ -393,8 +396,14 @@ struct SearchView: View {
         .padding(.bottom, 8)
     }
 
+    /// A from:, has: or in: is set.
+    private var hasFilters: Bool {
+        if case .channel = scope { return true }
+        return !from.isEmpty || !has.isEmpty
+    }
+
     private var promptText: String {
-        from.isEmpty && has.isEmpty ? "Search \(scope == .everywhere ? "everywhere" : scopeLabel)" : "Add words…"
+        !hasFilters ? "Search \(scope == .everywhere ? "everywhere" : scopeLabel)" : "Add words…"
     }
 
     private var filters: some View {
