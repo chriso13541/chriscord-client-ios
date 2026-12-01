@@ -808,6 +808,24 @@ final class ChatStore {
         }
     }
 
+    /// Pictures pasted into the message box, named the way the desktop
+    /// names its pasted ones (pasted-image-20261201-011610.png).
+    func attach(pasted: [PastedImage]) {
+        guard can(Perm.attach) else { notice = "You can’t attach files in this channel"; return }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = f.string(from: Date())
+        for (i, img) in pasted.enumerated() {
+            let name = "pasted-image-\(stamp)\(pasted.count > 1 ? "-\(i + 1)" : "").\(img.ext)"
+            let thumb = UIImage(data: img.data)?.preparingThumbnail(of: CGSize(width: 160, height: 160))
+            let data = img.data
+            attach(name: name, isVideo: false, thumbnail: thumb, asset: nil) {
+                try MediaExporter.export(data: data, name: name)
+            }
+        }
+    }
+
     /// Prepares (converts) a file, then encrypts and uploads it, updating
     /// its chip as it goes.
     private func attach(name: String, isVideo: Bool, thumbnail: UIImage?, asset: PHAsset?,

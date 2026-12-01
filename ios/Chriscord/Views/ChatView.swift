@@ -6,7 +6,7 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var replyingTo: Message?
     @State private var lastTypingSent = Date.distantPast
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
     /// Older messages only load once you've scrolled yourself — never on
     /// their own as the list lays out (that chain-loaded the whole history
     /// and froze the app).
@@ -215,8 +215,11 @@ struct ChatView: View {
                     }
                     .accessibilityLabel("Attach photos, videos or files")
                 }
-                TextField("Message #\(board.name)", text: $draft, axis: .vertical)
-                    .lineLimit(1...6)
+                // Takes pasted pictures too (a copied screenshot, say): they attach.
+                ComposerTextView(text: $draft, focused: $composerFocused,
+                                 placeholder: "Message #\(board.name)",
+                                 textColor: store.palette.text, placeholderColor: store.palette.textMuted,
+                                 tint: store.palette.accent) { store.attach(pasted: $0) }
                     .padding(.leading, 14)
                     .padding(.trailing, 40)
                     .padding(.vertical, 9)
@@ -230,8 +233,6 @@ struct ChatView: View {
                         .accessibilityLabel("Emoji")
                     }
                     .background(store.palette.bgMid, in: RoundedRectangle(cornerRadius: 20))
-                    .foregroundStyle(store.palette.text)
-                    .focused($composerFocused)
                     .onChange(of: draft) { _, new in noteTyping(new) }
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))

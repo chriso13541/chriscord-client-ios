@@ -39,6 +39,9 @@ struct ProfileSheet: View {
                 avatar
                 details
             }
+            // No bounce: pulling down at the top drags the whole card (its
+            // edge stays with the banner) instead of opening a gap above it.
+            .background(ScrollViewTweak { $0.bounces = false })
         }
         .scrollIndicators(.hidden)
         .background(cardBackground.ignoresSafeArea())

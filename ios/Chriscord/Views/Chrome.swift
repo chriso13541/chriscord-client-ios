@@ -33,6 +33,35 @@ struct ChromePressStyle: ButtonStyle {
     }
 }
 
+/// Reaches the UIScrollView a SwiftUI ScrollView is built on, to set what
+/// SwiftUI doesn't offer. Put it in the scroll view's content as a background.
+struct ScrollViewTweak: UIViewRepresentable {
+    let tweak: (UIScrollView) -> Void
+
+    func makeUIView(context: Context) -> Finder {
+        let v = Finder()
+        v.tweak = tweak
+        v.isUserInteractionEnabled = false
+        return v
+    }
+    func updateUIView(_ v: Finder, context: Context) { v.tweak = tweak; v.apply() }
+
+    final class Finder: UIView {
+        var tweak: ((UIScrollView) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            apply()
+        }
+        func apply() {
+            DispatchQueue.main.async { [weak self] in
+                var v = self?.superview
+                while let view = v, !(view is UIScrollView) { v = view.superview }
+                if let sv = v as? UIScrollView { self?.tweak?(sv) }
+            }
+        }
+    }
+}
+
 /// A sheet's top bar: a title and a round ✕.
 struct SheetHeader: View {
     let title: String

@@ -72,6 +72,7 @@ Works:
   - Videos stream as they decrypt, so they start right away (see below).
   - Other files open in Quick Look.
 - Sending attachments: tap **+** beside the message box.
+  - Or paste a picture into the message box (long-press it, then **Paste**): a copied screenshot, or an image from Safari or Photos. It attaches like the desktop's pasted images, and GIFs stay animated.
   - The tray shows your recent photos and videos. iOS asks the first time, and you can give Chriscord just the photos you pick or your whole library; **Manage** changes that later.
   - **Photos** (the system picker, which needs no access) and **Files** are there too.
   - Files are encrypted on the phone as they upload, exactly like the desktop.

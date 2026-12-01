@@ -121,6 +121,13 @@ enum MediaExporter {
 
     // MARK: Files (sent as they are)
 
+    /// Bytes (a pasted picture) written out to send.
+    static func export(data: Data, name: String) throws -> (URL, String) {
+        let out = tempURL(name)
+        try data.write(to: out)
+        return (out, name)
+    }
+
     static func export(fileAt url: URL) throws -> (URL, String) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
