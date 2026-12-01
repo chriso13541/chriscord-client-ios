@@ -89,6 +89,8 @@ Works:
   - Results show as they're found, with progress.
   - Tapping a result jumps to it: the conversation around it loads and it's highlighted. Scrolling down loads newer messages, and **Jump to present** goes back to the latest.
   - Typing understands `from:`, `has:` and `in:` with suggestions, like Discord's app. Tap **from:** and pick a person, for example, and it becomes a highlighted chip in the search box (✕ removes it).
+  - The **from:** list is everyone who's ever written in a channel you can read, not just current members. That includes people whose history was imported from Discord, labelled "imported", with the most recent writers first.
+- Jumping to a message highlights it briefly. Sending a message (or a sticker) while you're looking at older history takes you back to the latest messages.
 - The chat screen uses Chriscord's own header (back, channel name, search) instead of iOS's glass bar. Swipe from the left edge still goes back.
 - Tap the channel name for its members, like the desktop's member panel. It slides up from the bottom and swipes away.
   - Online people are grouped under their "shown separately" role, with offline people below.

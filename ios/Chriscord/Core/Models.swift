@@ -197,6 +197,21 @@ struct MembersInfo: Codable {
     }
 }
 
+/// Someone who's written on the server (for search's from:), including
+/// people whose history was imported and who aren't members.
+struct SearchAuthor: Codable, Hashable {
+    var username: String
+    var messages: Int
+    var lastAt: String?
+    var imported: Bool?
+    var member: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case username, messages, imported, member
+        case lastAt = "last_at"
+    }
+}
+
 /// A role "shown separately" in the member list.
 struct HoistRole: Hashable {
     var id: String

@@ -110,7 +110,23 @@ struct SearchView: View {
     @State private var from = ""
     @State private var has: Set<String> = []
     @State private var pickingFrom = false
+    @State private var authors: [SearchAuthor] = []
     @FocusState private var focused: Bool
+
+    /// Who can be picked for from:: everyone who's ever written here
+    /// (imported people too, newest writers first), then members who haven't.
+    private var people: [String] {
+        if authors.isEmpty { return store.members.all.sorted { store.displayName($0).lowercased() < store.displayName($1).lowercased() } }
+        return authors.map(\.username)
+    }
+
+    private func authorDetail(_ u: String) -> String {
+        guard let a = authors.first(where: { $0.username == u }) else { return "" }
+        var parts: [String] = []
+        if a.imported == true { parts.append("imported") }
+        if a.messages > 0 { parts.append("\(a.messages.formatted()) message\(a.messages == 1 ? "" : "s")") }
+        return parts.joined(separator: " · ")
+    }
 
     enum Scope: Equatable {
         case current, everywhere
@@ -155,6 +171,7 @@ struct SearchView: View {
         }
         .background(ThemeBackground(kind: .panel))
         .onAppear { focused = true }
+        .task { authors = await store.searchAuthors() }
         .onDisappear { model.stop(core: store.core) }
         .onChange(of: text) { _, new in
             if absorbTokens(complete: false) { return } // a token became a chip; that change restarts
@@ -211,7 +228,7 @@ struct SearchView: View {
         let v = value.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "#@"))
         switch key {
         case "from":
-            if let u = store.members.all.first(where: { $0.lowercased() == v || store.displayName($0).lowercased() == v }) {
+            if let u = people.first(where: { $0.lowercased() == v || store.displayName($0).lowercased() == v }) {
                 from = u; return true
             }
         case "has":
@@ -250,11 +267,13 @@ struct SearchView: View {
         }
         if lw.hasPrefix("from:") {
             let q = String(lw.dropFirst(5))
-            let people = store.members.all.filter {
+            let matches = people.filter {
                 q.isEmpty || $0.lowercased().contains(q) || store.displayName($0).lowercased().contains(q)
-            }.sorted { store.displayName($0).lowercased() < store.displayName($1).lowercased() }
-            return people.prefix(8).map { u in
-                Suggestion(id: "from:" + u, label: token("from: ", store.displayName(u)), detail: store.displayName(u) == u ? "" : u, avatar: u) {
+            }
+            return matches.prefix(10).map { u in
+                let name = store.displayName(u)
+                let detail = [name == u ? "" : u, authorDetail(u)].filter { !$0.isEmpty }.joined(separator: " · ")
+                return Suggestion(id: "from:" + u, label: token("from: ", name), detail: detail, avatar: u) {
                     from = u; text = dropLastWord()
                 }
             }
@@ -408,7 +427,7 @@ struct SearchView: View {
                 if !from.isEmpty {
                     Chip(label: "Anyone", icon: "xmark", on: false) { from = ""; pickingFrom = false }
                 }
-                ForEach(store.members.all.sorted { store.displayName($0).lowercased() < store.displayName($1).lowercased() }, id: \.self) { user in
+                ForEach(people, id: \.self) { user in
                     Button {
                         from = user
                         withAnimation { pickingFrom = false }

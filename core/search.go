@@ -318,3 +318,15 @@ func (c *Client) searchFetch(ctx context.Context, run *searchRun) error {
 	}
 	return nil
 }
+
+// SearchAuthors is everyone who's written in a channel you can read —
+// including people whose history was imported from Discord and who aren't
+// members — plus every member, most recent writers first (for "from:").
+// JSON {"authors":[{"username","messages","last_at","imported","member"}]}.
+func (c *Client) SearchAuthors() (string, error) {
+	var raw json.RawMessage
+	if err := c.call("GET", "/api/search/authors", nil, &raw); err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}

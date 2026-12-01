@@ -134,9 +134,16 @@ struct ChatView: View {
             .onChange(of: store.highlightID) { _, id in
                 guard let id else { return }
                 userScrolled = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(id, anchor: .center) }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { userScrolled = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { userScrolled = true }
+                }
+            }
+            // After sending (or Jump to present): down to the newest.
+            .onChange(of: store.scrollToLatest) { _, _ in
+                guard let last = store.messages.last?.id else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(last, anchor: .bottom) }
                 }
             }
             .overlay {
@@ -282,6 +289,7 @@ struct ChatView: View {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
         let reply = replyingTo?.id
+        if !store.viewingLive { store.jumpToPresent() } // sending takes you back to the latest
         draft = ""
         replyingTo = nil
         store.setTyping(false)

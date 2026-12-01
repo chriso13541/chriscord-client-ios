@@ -105,6 +105,9 @@ final class ChatStore {
     /// The message to scroll to and flash (after a jump).
     var highlightID: String?
     var loadingNewer = false
+    /// Bumped to scroll the chat to the newest message (after sending).
+    var scrollToLatest = 0
+    @ObservationIgnored private var scrollAfterHistory = false
     /// A jump waiting for its channel to open.
     @ObservationIgnored private var pendingJump: String?
 
@@ -366,6 +369,15 @@ final class ChatStore {
     func status(_ user: String) -> String {
         guard isOnline(user) else { return "offline" }
         return members.statuses?[user] ?? "online"
+    }
+
+    /// Everyone who's written here (imported people too), for search's from:.
+    func searchAuthors() async -> [SearchAuthor] {
+        struct Resp: Decodable { var authors: [SearchAuthor] }
+        let core = self.core
+        guard let json = try? await background({ try goCall { core.c.searchAuthors($0) } }),
+              let r = Resp.decode(json) else { return [] }
+        return r.authors
     }
 
     /// Who can see a private channel (nil: everyone on the server can).
@@ -684,8 +696,8 @@ final class ChatStore {
             viewingLive = after < 25 // fewer than a full half after it: that's the end
             highlightID = messageID
             Task {
-                try? await Task.sleep(nanoseconds: 2_600_000_000)
-                if highlightID == messageID { withAnimation(.easeOut(duration: 0.6)) { highlightID = nil } }
+                try? await Task.sleep(nanoseconds: 1_300_000_000)
+                if highlightID == messageID { withAnimation(.easeOut(duration: 0.3)) { highlightID = nil } }
             }
         } catch {
             notice = error.localizedDescription
@@ -710,6 +722,7 @@ final class ChatStore {
     func jumpToPresent() {
         guard let board = currentBoard else { return }
         viewingLive = true
+        scrollAfterHistory = true
         historyLoaded = false
         highlightID = nil
         let core = self.core, id = board.id
@@ -864,6 +877,7 @@ final class ChatStore {
             messages = h.messages
             historyLoaded = true
             reachedTop = h.messages.count < 50
+            if scrollAfterHistory { scrollAfterHistory = false; scrollToLatest += 1 }
         case "message":
             guard let m = Message.decode(payload), m.boardID == currentBoard?.id else { return }
             // Looking at older messages: a new one isn't next to them, so
@@ -873,6 +887,7 @@ final class ChatStore {
                 messages[i] = m
             } else {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { messages.append(m) }
+                if m.username == username { scrollToLatest += 1 } // your own message: show it
             }
             typingUsers.remove(m.username)
         case "edit":
