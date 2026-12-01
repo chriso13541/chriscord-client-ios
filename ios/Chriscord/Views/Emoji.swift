@@ -96,9 +96,12 @@ final class EmojiImages {
 /// Plays an animated picture (UIImageView does this best).
 struct AnimatedImage: UIViewRepresentable {
     let image: UIImage
+    /// .scaleAspectFill to cover the frame (a round profile picture).
+    var contentMode: UIView.ContentMode = .scaleAspectFit
     func makeUIView(context: Context) -> UIImageView {
         let v = UIImageView()
-        v.contentMode = .scaleAspectFit
+        v.contentMode = contentMode
+        v.clipsToBounds = true
         v.setContentHuggingPriority(.defaultLow, for: .horizontal)
         v.setContentHuggingPriority(.defaultLow, for: .vertical)
         v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

@@ -101,7 +101,7 @@ struct ProfileSheet: View {
 
     private var avatar: some View {
         ZStack(alignment: .bottomTrailing) {
-            AvatarView(username: username, size: 88)
+            AvatarView(username: username, size: 88, animated: true)
                 .padding(6)
                 .background(cardBackground, in: Circle())
             StatusDot(status: ownStatus, size: 18)

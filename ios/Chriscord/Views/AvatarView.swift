@@ -8,6 +8,26 @@ final class AvatarCache {
     private var images: [String: UIImage] = [:]
     private var missing: Set<String> = []
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    /// Moving pictures (GIF, APNG, animated WebP), only for profile cards.
+    private var moving: [String: UIImage] = [:]
+    private var still: Set<String> = []
+
+    /// Someone's picture as it moves, or nil if it doesn't (or they have none).
+    /// Fetched and decoded only when a profile card asks: everywhere else
+    /// shows the still first frame.
+    func animated(for username: String, core: Core) async -> UIImage? {
+        if let img = moving[username] { return img }
+        if still.contains(username) { return nil }
+        let own = username == core.c.username()
+        let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            var data = try? core.c.avatar(username)
+            if data == nil, own { data = core.c.ownAvatar() }
+            guard let data else { return nil }
+            return EmojiImages.decode(data)?.animated
+        }.value
+        if let img { moving[username] = img } else { still.insert(username) }
+        return img
+    }
 
     func image(for username: String, core: Core) async -> UIImage? {
         if let img = images[username] { return img }
@@ -28,23 +48,32 @@ final class AvatarCache {
     func invalidate(_ username: String) {
         images[username] = nil
         missing.remove(username)
+        moving[username] = nil
+        still.remove(username)
     }
 
     func clear() {
         images = [:]
         missing = []
+        moving = [:]
+        still = []
     }
 }
 
 struct AvatarView: View {
     let username: String
     var size: CGFloat = 38
+    /// Play a GIF picture (profile cards only; it's still everywhere else).
+    var animated = false
     @Environment(ChatStore.self) private var store
     @State private var image: UIImage?
+    @State private var moving: UIImage?
 
     var body: some View {
         Group {
-            if let image {
+            if let moving {
+                AnimatedImage(image: moving, contentMode: .scaleAspectFill)
+            } else if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 ZStack {
@@ -62,6 +91,11 @@ struct AvatarView: View {
             // Your own picture, even when not connected to a server.
             if image == nil, username == store.username, let data = store.core.c.ownAvatar() {
                 image = UIImage(data: data)
+            }
+            if animated, image != nil {
+                moving = await AvatarCache.shared.animated(for: username, core: store.core)
+            } else {
+                moving = nil
             }
         }
     }
