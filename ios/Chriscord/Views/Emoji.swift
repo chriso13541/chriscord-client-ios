@@ -136,7 +136,11 @@ struct EmojiView: View {
         }
         .frame(width: size, height: size)
         .task(id: id) {
-            art = EmojiImages.shared.cached(id) ?? await EmojiImages.shared.load(id, core: store.core)
+            if let cached = EmojiImages.shared.cached(id) {
+                art = cached
+            } else {
+                art = await EmojiImages.shared.load(id, core: store.core)
+            }
         }
     }
 }
