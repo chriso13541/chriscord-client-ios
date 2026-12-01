@@ -13,6 +13,8 @@ struct ChatView: View {
     /// their own as the list lays out (that chain-loaded the whole history
     /// and froze the app).
     @State private var userScrolled = false
+    /// Keeps a jumped-to message centred while the rows around it settle.
+    @State private var jumpTask: Task<Void, Never>?
     @State private var attaching = false
     @State private var editing: Message?
     @State private var sharing: ShareItem?
@@ -60,7 +62,10 @@ struct ChatView: View {
             } : nil)
         }
         .onAppear { store.open(board) }
-        .onDisappear { store.close(board) }
+        .onDisappear {
+            jumpTask?.cancel()
+            store.close(board)
+        }
     }
 
     // MARK: Header
@@ -122,7 +127,10 @@ struct ChatView: View {
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .onScrollPhaseChange { _, phase in
-                if phase == .interacting { userScrolled = true }
+                if phase == .interacting {
+                    userScrolled = true
+                    jumpTask?.cancel() // you've taken over
+                }
             }
             .onScrollGeometryChange(for: Bool.self) { geo in
                 geo.contentOffset.y + geo.contentInsets.top < 600 // within ~a screen of the top
@@ -140,15 +148,22 @@ struct ChatView: View {
             // After a jump: bring the message to the middle.
             .onChange(of: store.highlightID) { _, id in
                 guard let id else { return }
-                userScrolled = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                userScrolled = false // no loading older/newer while it settles
+                jumpTask?.cancel()
+                jumpTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    guard !Task.isCancelled else { return }
                     withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
-                    // Once more after it settles: a list that's still laying
-                    // out (or pinned to its bottom) can drop the first one.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        if store.highlightID == id { proxy.scrollTo(id, anchor: .center) }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { userScrolled = true }
+                    // The list only measures rows as they come on screen, so
+                    // the first time into an old stretch the rows above it
+                    // are guesses, and the message moves as they're measured.
+                    // Keep it centred for a second, until it stops moving.
+                    for _ in 0..<7 {
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo(id, anchor: .center)
                     }
+                    userScrolled = true
                 }
             }
             // After sending (or Jump to present): down to the newest.
