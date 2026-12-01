@@ -100,9 +100,12 @@ struct AvatarView: View {
         }
     }
 
+    /// The desktop's colour for someone without a picture (its
+    /// avatarColour), so a person is the same colour on both.
     static func color(for name: String) -> Color {
-        let palette: [Color] = [.indigo, .teal, .orange, .pink, .purple, .green, .blue, .red]
-        let sum = name.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
-        return palette[abs(sum) % palette.count]
+        let palette = ["#7289da", "#43b581", "#faa61a", "#f04747", "#1abc9c", "#e91e63", "#9c27b0", "#3f51b5"]
+        var h: UInt32 = 0
+        for unit in name.utf16 { h = h &* 31 &+ UInt32(unit) }
+        return Color(hex: palette[Int(h % UInt32(palette.count))])
     }
 }

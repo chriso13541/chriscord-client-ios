@@ -135,8 +135,8 @@ struct SearchView: View {
 
     private var p: Palette { store.palette }
     static let kinds: [(key: String, label: String, icon: String)] = [
-        ("image", "Images", "photo"), ("video", "Videos", "film"), ("file", "Files", "paperclip"),
-        ("link", "Links", "link"), ("audio", "Audio", "waveform"),
+        ("image", "Images", "image"), ("video", "Videos", "movie"), ("file", "Files", "attach_file"),
+        ("link", "Links", "link"), ("audio", "Audio", "graphic_eq"),
     ]
 
     private var inBoardID: String {
@@ -289,14 +289,14 @@ struct SearchView: View {
         if lw.hasPrefix("in:") {
             let q = String(lw.dropFirst(3)).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
             return textChannels.filter { q.isEmpty || $0.name.lowercased().contains(q) }.prefix(8).map { b in
-                Suggestion(id: "in:" + b.id, label: token("in: ", "#" + b.name), icon: "number") {
+                Suggestion(id: "in:" + b.id, label: token("in: ", "#" + b.name), icon: "tag") {
                     scope = .channel(b); text = dropLastWord()
                 }
             }
         }
         // The options themselves, while the word could still be one of them.
         let options: [(String, String, String)] = [
-            ("from:", "user", "person"), ("has:", "link, image, video or file", "paperclip"), ("in:", "channel", "number"),
+            ("from:", "user", "person"), ("has:", "link, image, video or file", "attach_file"), ("in:", "channel", "tag"),
         ]
         // With an empty word they're offered only before anything's entered;
         // after that typing f/h/i brings them back (and the chips row is there).
@@ -326,8 +326,7 @@ struct SearchView: View {
                         if let u = s.avatar {
                             AvatarView(username: u, size: 26)
                         } else if let icon = s.icon {
-                            Image(systemName: icon)
-                                .font(.system(size: 14, weight: .semibold))
+                            Icon(icon, size: 16)
                                 .foregroundStyle(p.textMuted)
                                 .frame(width: 26, height: 26)
                                 .background(p.bgLight, in: Circle())
@@ -359,7 +358,7 @@ struct SearchView: View {
     private var header: some View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(p.textMuted)
+                Icon("search", size: 20).foregroundStyle(p.textMuted)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         // The filters as highlighted tokens, like Discord.
@@ -380,7 +379,7 @@ struct SearchView: View {
                     Button {
                         text = ""; from = ""; has = []; scope = .current
                     } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(p.textMuted)
+                        Icon("cancel", size: 20).foregroundStyle(p.textMuted)
                     }
                     .accessibilityLabel("Clear")
                 }
@@ -389,7 +388,7 @@ struct SearchView: View {
             .frame(height: 40)
             .background(p.bgMid, in: Capsule())
             .overlay(Capsule().strokeBorder(focused ? p.accent.opacity(0.7) : p.border, lineWidth: 1))
-            CircleButton(icon: "xmark", label: "Close", size: 40) { dismiss() }
+            CircleButton(icon: "close", label: "Close", size: 40) { dismiss() }
         }
         .padding(.horizontal, 12)
         .padding(.top, 10)
@@ -410,7 +409,7 @@ struct SearchView: View {
         VStack(alignment: .leading, spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    Chip(label: scopeLabel, icon: scope == .everywhere ? "globe" : "number", on: true) {
+                    Chip(label: scopeLabel, icon: scope == .everywhere ? "public" : "tag", on: true) {
                         scope = scope == .everywhere ? .current : .everywhere
                     }
                     Chip(label: from.isEmpty ? "From anyone" : "From \(store.displayName(from))", icon: "person", on: !from.isEmpty) {
@@ -434,7 +433,7 @@ struct SearchView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 if !from.isEmpty {
-                    Chip(label: "Anyone", icon: "xmark", on: false) { from = ""; pickingFrom = false }
+                    Chip(label: "Anyone", icon: "close", on: false) { from = ""; pickingFrom = false }
                 }
                 ForEach(people, id: \.self) { user in
                     Button {
@@ -478,9 +477,9 @@ struct SearchView: View {
     @ViewBuilder private var footer: some View {
         VStack(spacing: 6) {
             if let error = model.error {
-                Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
+                IconLabel(error, icon: "warning", size: 16, spacing: 6).font(.footnote).foregroundStyle(Color.ccYellow)
             } else if model.running {
-                ProgressView().tint(p.accent)
+                Spinner(size: 22)
                 Text(progressText).font(.caption).foregroundStyle(p.textMuted)
             } else if model.done {
                 Text(model.results.isEmpty ? "No messages found" : "That's everything")
@@ -503,7 +502,9 @@ struct SearchView: View {
 
     private func hint(_ title: String, _ text: String) -> some View {
         VStack(spacing: 10) {
-            Image(systemName: "text.magnifyingglass").font(.system(size: 40)).foregroundStyle(p.accent)
+            Icon("search", size: 44).foregroundStyle(p.accent)
+                .frame(width: 84, height: 84)
+                .background(p.bgMid, in: Circle())
             Text(title).font(.headline).foregroundStyle(p.textStrong)
             Text(text).font(.footnote).multilineTextAlignment(.center).foregroundStyle(p.textMuted)
         }
@@ -536,8 +537,8 @@ private struct TokenChip: View {
             Text(key).font(.subheadline.weight(.bold)).foregroundStyle(store.palette.accent)
             Text(value).font(.subheadline.weight(.medium)).foregroundStyle(store.palette.textStrong).lineLimit(1)
             Button(action: remove) {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(store.palette.textMuted)
-                    .frame(width: 16, height: 16)
+                Icon("close", size: 14).foregroundStyle(store.palette.textMuted)
+                    .frame(width: 18, height: 18)
             }
             .accessibilityLabel("Remove \(key) \(value)")
         }
@@ -560,7 +561,7 @@ private struct Chip: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+                Icon(icon, size: 16)
                 Text(label).font(.subheadline.weight(.medium)).lineLimit(1)
             }
             .foregroundStyle(on ? store.palette.textStrong : store.palette.text)
@@ -604,7 +605,7 @@ private struct SearchResultCard: View {
                             .multilineTextAlignment(.leading)
                     }
                     ForEach(m.attachments, id: \.self) { a in
-                        Label(a.name, systemImage: a.isImage ? "photo" : a.isVideo ? "film" : "paperclip")
+                        IconLabel(a.name, icon: a.isImage ? "image" : a.isVideo ? "movie" : "attach_file", size: 15, spacing: 5)
                             .font(.caption)
                             .foregroundStyle(p.textMuted)
                             .lineLimit(1)

@@ -97,7 +97,7 @@ struct ProfileSheet: View {
         .frame(maxWidth: .infinity)
         .clipped()
         .overlay(alignment: .topTrailing) {
-            CircleButton(icon: "xmark", label: "Close", size: 32) { dismiss() }
+            CircleButton(icon: "close", label: "Close", size: 32) { dismiss() }
                 .padding(14)
         }
     }
@@ -122,17 +122,16 @@ struct ProfileSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             names
             if let failed {
-                Label("Couldn’t load their profile: \(failed)", systemImage: "exclamationmark.triangle")
+                IconLabel("Couldn’t load their profile: \(failed)", icon: "warning", size: 16, spacing: 6)
                     .font(.footnote)
                     .foregroundStyle(p.textMuted)
             } else if card == nil {
-                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
+                Spinner(size: 24).frame(maxWidth: .infinity).padding(.vertical, 24)
             }
             if online, let act = store.members.activities?[username], !act.name.isEmpty {
                 section("Playing") {
                     HStack(spacing: 12) {
-                        Image(systemName: "gamecontroller.fill")
-                            .font(.system(size: 20))
+                        Icon("sports_esports", size: 26)
                             .foregroundStyle(p.accent)
                             .frame(width: 40, height: 40)
                             .background(p.bgLight.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
@@ -195,8 +194,7 @@ struct ProfileSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if store.members.bots?.contains(username) == true { BotBadge() }
                 if username == store.members.owner {
-                    Image(systemName: "crown.fill")
-                        .font(.system(size: 15))
+                    Icon("crown", size: 20)
                         .foregroundStyle(Color(hex: "#f0b232"))
                         .accessibilityLabel("Server owner")
                 }
@@ -230,7 +228,7 @@ struct ProfileSheet: View {
                     .foregroundStyle(p.text)
                     .fixedSize(horizontal: false, vertical: true)
                 if claimSent {
-                    Label("You’ve asked. The server owner will confirm it’s you.", systemImage: "clock")
+                    IconLabel("You’ve asked. The server owner will confirm it’s you.", icon: "schedule", size: 16, spacing: 6)
                         .font(.footnote)
                         .foregroundStyle(p.textMuted)
                 } else {
@@ -245,7 +243,7 @@ struct ProfileSheet: View {
                         }
                     } label: {
                         HStack(spacing: 8) {
-                            if claiming { ProgressView().controlSize(.small) } else { Image(systemName: "checkmark.shield") }
+                            if claiming { Spinner(size: 16, color: .white) } else { Icon("verified_user", size: 18) }
                             Text("This is me").fontWeight(.semibold)
                         }
                         .frame(maxWidth: .infinity)
@@ -262,18 +260,17 @@ struct ProfileSheet: View {
 
     private func identitySection(_ id: MemberIdentity) -> some View {
         let bad = id.changed
-        return section("Identity", background: bad ? Color.red.opacity(0.16) : nil) {
+        return section("Identity", background: bad ? Color.ccRed.opacity(0.16) : nil) {
             VStack(alignment: .leading, spacing: 6) {
-                Label {
+                HStack(alignment: .top, spacing: 8) {
+                    Icon(bad ? "gpp_maybe" : "lock", size: 18)
+                        .foregroundStyle(bad ? Color.ccRedLight : p.textMuted)
                     Text(bad ? "Their key changed while you’ve been here. If they didn’t make a new account, someone may be pretending to be them. Check with them."
                          : id.isSelf ? "Your key" : "Compare this key with them to be sure it’s them")
                         .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: bad ? "exclamationmark.shield.fill" : "lock.fill")
-                        .foregroundStyle(bad ? Color.red : p.textMuted)
                 }
                 .font(.subheadline)
-                .foregroundStyle(bad ? Color.red : p.text)
+                .foregroundStyle(bad ? Color.ccRedLight : p.text)
                 Text("Key \(id.fingerprint)")
                     .font(.caption.monospaced())
                     .foregroundStyle(p.textMuted)

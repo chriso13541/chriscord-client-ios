@@ -138,8 +138,7 @@ struct MessageActionsOverlay: View {
                 .animation(.spring(response: 0.42, dampingFraction: 0.62).delay(0.04 * Double(i)), value: shown)
             }
             Button { picking = true } label: {
-                Image(systemName: "face.smiling.inverse")
-                    .font(.system(size: 20))
+                Icon("add_reaction", size: 24)
                     .foregroundStyle(p.text)
                     .frame(width: 44, height: 44)
                     .background(p.bgMid, in: Circle())
@@ -162,13 +161,13 @@ struct MessageActionsOverlay: View {
     private var mediaActions: [Action] {
         guard let first = media.first else { return [] }
         let m = message
-        var out = [Action(id: first.isVideo ? "Play Video" : "Open Image", icon: first.isVideo ? "play.rectangle" : "arrow.up.left.and.arrow.down.right") {
+        var out = [Action(id: first.isVideo ? "Play Video" : "Open Image", icon: first.isVideo ? "play_arrow" : "open_in_full") {
             close { store.openMediaRequest = m.id }
         }]
         if first.isImage {
-            out.append(Action(id: "Copy Image", icon: "doc.on.doc") { close { Task { await store.copyImage(first) } } })
+            out.append(Action(id: "Copy Image", icon: "content_copy") { close { Task { await store.copyImage(first) } } })
         }
-        out.append(Action(id: first.isVideo ? "Save Video" : "Save Image", icon: "square.and.arrow.down") {
+        out.append(Action(id: first.isVideo ? "Save Video" : "Save Image", icon: "download") {
             close { Task { await store.saveToPhotos(first) } }
         })
         return out
@@ -176,14 +175,14 @@ struct MessageActionsOverlay: View {
 
     private var messageActions: [Action] {
         let m = message
-        var out: [Action] = [Action(id: "See Profile", icon: "person.crop.circle") {
+        var out: [Action] = [Action(id: "See Profile", icon: "account_circle") {
             close { store.profileRequest = m.username }
         }]
         if store.can(Perm.send) {
-            out.append(Action(id: "Reply", icon: "arrowshape.turn.up.left") { close { onReply(m) } })
+            out.append(Action(id: "Reply", icon: "reply") { close { onReply(m) } })
         }
         if !m.content.isEmpty && !m.isLocked {
-            out.append(Action(id: "Copy Text", icon: "doc.on.doc") {
+            out.append(Action(id: "Copy Text", icon: "content_copy") {
                 UIPasteboard.general.string = ContentPart.plain(m.content)
                 close { store.notice = "Copied" }
             })
@@ -193,19 +192,19 @@ struct MessageActionsOverlay: View {
             close { store.notice = "Link copied" }
         })
         if store.can(Perm.pin) || store.can(Perm.manage) {
-            out.append(Action(id: m.pinned ? "Unpin Message" : "Pin Message", icon: m.pinned ? "pin.slash" : "pin") {
+            out.append(Action(id: m.pinned ? "Unpin Message" : "Pin Message", icon: m.pinned ? "keep_off" : "keep") {
                 close { Task { await store.togglePin(m) } }
             })
         }
         if isOwn && (m.kind ?? "").isEmpty && m.e2ee != "locked" && m.e2ee != "error" {
-            out.append(Action(id: "Edit Message", icon: "pencil") { close { onEdit(m) } })
+            out.append(Action(id: "Edit Message", icon: "edit") { close { onEdit(m) } })
         }
         return out
     }
 
     private var fileActions: [Action] {
         files.map { att in
-            Action(id: "Share \(att.name)", icon: "square.and.arrow.up") {
+            Action(id: "Share \(att.name)", icon: "share") {
                 close {
                     Task { if let url = try? await store.fileURL(for: att) { onShare(url) } }
                 }
@@ -215,7 +214,7 @@ struct MessageActionsOverlay: View {
 
     private var deleteAction: Action {
         let m = message
-        return Action(id: confirmDelete ? "Tap again to delete" : "Delete Message", icon: "trash", destructive: true) {
+        return Action(id: confirmDelete ? "Tap again to delete" : "Delete Message", icon: "delete", destructive: true) {
             if confirmDelete {
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 close { Task { await store.delete(m) } }
@@ -232,18 +231,17 @@ struct MessageActionsOverlay: View {
                 if i > 0 { Rectangle().fill(p.border).frame(height: 1).padding(.leading, 48) }
                 Button(action: a.run) {
                     HStack(spacing: 14) {
-                        Image(systemName: a.icon)
-                            .font(.system(size: 17, weight: .medium))
+                        Icon(a.icon, size: 22)
                             .frame(width: 22)
-                            .foregroundStyle(a.destructive ? Color.red : p.accent)
+                            .foregroundStyle(a.destructive ? Color.ccRed : p.accent)
                         Text(a.id)
                             .font(.body.weight(a.destructive && confirmDelete ? .semibold : .regular))
-                            .foregroundStyle(a.destructive ? Color.red : p.text)
+                            .foregroundStyle(a.destructive ? Color.ccRed : p.text)
                         Spacer()
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 13)
-                    .background(a.destructive && confirmDelete ? Color.red.opacity(0.15) : Color.clear)
+                    .background(a.destructive && confirmDelete ? Color.ccRed.opacity(0.15) : Color.clear)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(RowPressStyle(highlight: p.bgLight))

@@ -70,15 +70,16 @@ struct MediaViewer: View {
             }
             HStack(spacing: 2) {
                 if working {
-                    ProgressView().tint(.white).frame(width: 40, height: 40)
+                    Spinner(size: 28, color: .white).frame(width: 40, height: 40)
                 } else {
-                    barButton("square.and.arrow.down", "Save to Photos") { Task { await save() } }
-                    barButton("square.and.arrow.up", "Share") { Task { await shareCurrent() } }
+                    barButton("download", "Save to Photos") { Task { await save() } }
+                    barButton("share", "Share") { Task { await shareCurrent() } }
                 }
-                barButton("xmark", "Close") { dismiss() }
+                barButton("close", "Close") { dismiss() }
             }
             .padding(3)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.black.opacity(0.55), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.15), lineWidth: 1))
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 24)
@@ -88,7 +89,7 @@ struct MediaViewer: View {
 
     private func barButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white).frame(width: 40, height: 40)
+            Icon(icon, size: 22).foregroundStyle(.white).frame(width: 40, height: 40)
         }
         .accessibilityLabel(label)
     }
@@ -156,9 +157,9 @@ private struct ImagePage: View {
             if let image {
                 ZoomableImage(image: image, zoomed: $zoomed, onSingleTap: onSingleTap)
             } else if failed {
-                Label("Couldn't load this picture", systemImage: "exclamationmark.triangle").foregroundStyle(.white.opacity(0.7))
+                IconLabel("Couldn't load this picture", icon: "warning").foregroundStyle(.white.opacity(0.7))
             } else {
-                ProgressView().tint(.white)
+                Spinner(size: 28, color: .white)
             }
         }
         .task(id: attachment.id) {
@@ -186,9 +187,9 @@ private struct VideoPage: View {
             if let player {
                 VideoPlayer(player: player)
             } else if let error {
-                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.white.opacity(0.7)).padding()
+                IconLabel(error, icon: "warning").foregroundStyle(.white.opacity(0.7)).padding()
             } else {
-                ProgressView().tint(.white)
+                Spinner(size: 28, color: .white)
             }
         }
         .task(id: attachment.id) {

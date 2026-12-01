@@ -89,50 +89,35 @@ struct AttachmentTray: View {
     private let columns = [GridItem(.adaptive(minimum: 96), spacing: 2)]
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                if library.status == .limited { limitedBanner }
-                content
-                sourceBar
-            }
-            .background(store.palette.bgDark)
-            .navigationTitle("Attach")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(selected.isEmpty ? "Add" : "Add (\(selected.count))") {
-                        let byID = Dictionary(uniqueKeysWithValues: library.assets.map { ($0.localIdentifier, $0) })
-                        onPickAssets(selected.compactMap { byID[$0] })
-                        dismiss()
-                    }
-                    .bold()
-                    .disabled(selected.isEmpty)
-                }
-            }
-            .confirmationDialog("Photo access", isPresented: $manage, titleVisibility: .hidden) {
-                Button("Select More Photos") { library.selectMorePhotos() }
-                Button("Allow Full Access") { library.openSettings() }
-            } message: {
-                Text("Chriscord can only see the photos you've picked. Full access is turned on in Settings → Chriscord → Photos.")
-            }
-            .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result, !urls.isEmpty {
-                    onPickFiles(urls)
-                    dismiss()
-                }
-            }
-            .onChange(of: systemItems) { _, items in
-                guard !items.isEmpty else { return }
-                onPickItems(items)
+        VStack(spacing: 0) {
+            header
+            if library.status == .limited { limitedBanner }
+            content
+            sourceBar
+        }
+        .background(store.palette.bgDark)
+        .presentationBackground(store.palette.bgDark)
+        .presentationCornerRadius(24)
+        .chriscordModal(isPresented: $manage, title: "Photo access",
+                        message: "Chriscord can only see the photos you've picked. Full access is turned on in Settings → Chriscord → Photos.",
+                        actions: [ModalAction(label: "Select more photos") { library.selectMorePhotos() },
+                                  ModalAction(label: "Allow full access", kind: .ghost) { library.openSettings() }])
+        .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result, !urls.isEmpty {
+                onPickFiles(urls)
                 dismiss()
             }
-            .task {
-                if library.status == .notDetermined {
-                    await library.requestAccess()
-                } else {
-                    library.load()
-                }
+        }
+        .onChange(of: systemItems) { _, items in
+            guard !items.isEmpty else { return }
+            onPickItems(items)
+            dismiss()
+        }
+        .task {
+            if library.status == .notDetermined {
+                await library.requestAccess()
+            } else {
+                library.load()
             }
         }
         .presentationDetents([.medium, .large])
@@ -141,17 +126,41 @@ struct AttachmentTray: View {
 
     // MARK: Pieces
 
+    /// Title and ✕, with Add (how many) once you've picked some.
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text("Attach").font(.headline).foregroundStyle(store.palette.textStrong)
+            Spacer()
+            if !selected.isEmpty {
+                Button {
+                    let byID = Dictionary(uniqueKeysWithValues: library.assets.map { ($0.localIdentifier, $0) })
+                    onPickAssets(selected.compactMap { byID[$0] })
+                    dismiss()
+                } label: {
+                    IconLabel("Add \(selected.count)", icon: "send", size: 16, spacing: 6)
+                }
+                .buttonStyle(.chriscord(.primary))
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+            }
+            CircleButton(icon: "close", label: "Close", size: 32) { dismiss() }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: selected.isEmpty)
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 10)
+    }
+
     @ViewBuilder private var content: some View {
         switch library.status {
         case .authorized, .limited:
             if library.assets.isEmpty {
                 VStack(spacing: 12) {
                     Spacer()
-                    Image(systemName: "photo.on.rectangle").font(.largeTitle).foregroundStyle(store.palette.textMuted)
+                    Icon("photo_library", size: 40).foregroundStyle(store.palette.textMuted)
                     Text(library.status == .limited ? "You haven't picked any photos for Chriscord yet." : "No photos or videos yet.")
                         .foregroundStyle(store.palette.textMuted)
                     if library.status == .limited {
-                        Button("Select Photos") { library.selectMorePhotos() }.buttonStyle(.borderedProminent)
+                        Button("Select photos") { library.selectMorePhotos() }.buttonStyle(.chriscord(.primary))
                     }
                     Spacer()
                 }
@@ -168,13 +177,13 @@ struct AttachmentTray: View {
             }
         case .notDetermined:
             explainer(
-                icon: "photo.on.rectangle.angled",
+                icon: "photo_library",
                 title: "Send photos and videos",
                 text: "Let Chriscord see your photos so you can pick them here. You choose: just the photos you select, or your whole library.",
                 button: ("Continue", { Task { await library.requestAccess() } }))
         default: // denied / restricted
             explainer(
-                icon: "lock.rectangle.stack",
+                icon: "hide_image",
                 title: "Chriscord can't see your photos",
                 text: "You can still pick photos below with the Photos picker, which doesn't need access. To use this grid, allow access in Settings → Chriscord → Photos.",
                 button: ("Open Settings", { library.openSettings() }))
@@ -183,12 +192,12 @@ struct AttachmentTray: View {
 
     private var limitedBanner: some View {
         HStack(spacing: 10) {
-            Image(systemName: "photo.badge.checkmark").foregroundStyle(store.palette.accent)
+            Icon("add_photo_alternate", size: 20).foregroundStyle(store.palette.accent)
             Text("You've given Chriscord access to some of your photos.")
                 .font(.footnote)
                 .foregroundStyle(store.palette.text)
             Spacer(minLength: 4)
-            Button("Manage") { manage = true }.font(.footnote.bold())
+            Button("Manage") { manage = true }.buttonStyle(.chriscord(.link))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -198,16 +207,15 @@ struct AttachmentTray: View {
     private var sourceBar: some View {
         HStack(spacing: 10) {
             PhotosPicker(selection: $systemItems, maxSelectionCount: maxPick, matching: .any(of: [.images, .videos])) {
-                Label("Photos", systemImage: "photo.on.rectangle")
-                    .frame(maxWidth: .infinity)
+                IconLabel("Photos", icon: "photo_library")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.chriscord(.ghost, large: true, fill: true))
             Button {
                 importingFiles = true
             } label: {
-                Label("Files", systemImage: "folder").frame(maxWidth: .infinity)
+                IconLabel("Files", icon: "folder_open")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.chriscord(.ghost, large: true, fill: true))
         }
         .padding(12)
         .background(store.palette.bgDark)
@@ -216,10 +224,10 @@ struct AttachmentTray: View {
     private func explainer(icon: String, title: String, text: String, button: (String, () -> Void)) -> some View {
         VStack(spacing: 12) {
             Spacer()
-            Image(systemName: icon).font(.system(size: 44)).foregroundStyle(store.palette.accent)
+            Icon(icon, size: 48).foregroundStyle(store.palette.accent)
             Text(title).font(.title3.bold()).foregroundStyle(store.palette.textStrong)
             Text(text).font(.callout).multilineTextAlignment(.center).foregroundStyle(store.palette.textMuted)
-            Button(button.0, action: button.1).buttonStyle(.borderedProminent)
+            Button(button.0, action: button.1).buttonStyle(.chriscord(.primary, large: true))
             Spacer()
         }
         .padding(.horizontal, 28)
@@ -242,10 +250,11 @@ struct AttachmentTray: View {
 private struct AssetCell: View {
     let asset: PHAsset
     let order: Int?
+    @Environment(ChatStore.self) private var store
     @State private var image: UIImage?
 
     var body: some View {
-        Color.gray.opacity(0.2)
+        store.palette.bgMid
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 if let image { Image(uiImage: image).resizable().scaledToFill() }
@@ -262,7 +271,7 @@ private struct AssetCell: View {
             }
             .overlay(alignment: .topTrailing) {
                 ZStack {
-                    Circle().fill(order == nil ? Color.black.opacity(0.25) : Color.accentColor)
+                    Circle().fill(order == nil ? Color.black.opacity(0.25) : store.palette.accent)
                     Circle().strokeBorder(.white, lineWidth: 1.5)
                     if let order { Text("\(order)").font(.caption2.bold()).foregroundStyle(.white) }
                 }
@@ -270,7 +279,7 @@ private struct AssetCell: View {
                 .padding(6)
             }
             .overlay {
-                if order != nil { Rectangle().strokeBorder(Color.accentColor, lineWidth: 3) }
+                if order != nil { Rectangle().strokeBorder(store.palette.accent, lineWidth: 3) }
             }
             .contentShape(Rectangle())
             .task(id: asset.localIdentifier) { image = await Self.thumbnail(asset) }

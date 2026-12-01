@@ -12,8 +12,7 @@ struct CircleButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: size * 0.42, weight: .semibold))
+            Icon(icon, size: size * 0.55)
                 .foregroundStyle(store.palette.text)
                 .frame(width: size, height: size)
                 .background(store.palette.bgMid, in: Circle())
@@ -78,7 +77,7 @@ struct SheetHeader: View {
                 }
             }
             Spacer()
-            CircleButton(icon: "xmark", label: "Close", size: 32, action: close)
+            CircleButton(icon: "close", label: "Close", size: 32, action: close)
         }
         .padding(.horizontal, 16)
         .padding(.top, 16)

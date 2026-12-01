@@ -131,6 +131,15 @@ Deliberately **desktop-only for now**:
 - Bot and plugin labels, voice/video, custom emoji images, link previews, presence, notifications.
 - Uploading phone-side changes (like a new picture) to your chriscord.app vault. The servers get the new picture; the vault doesn't yet.
 
+## Look and feel
+
+The app is meant to look like the desktop client, not like a stock iOS app:
+
+- **Icons** are Google's Material Symbols (Outlined, weight 400): the same set and version as the desktop's sprite (github.com/google/material-design-icons @ bd8cb85, Apache 2.0, see `licenses/material-symbols-LICENSE.txt`). They live in `ios/Chriscord/Assets.xcassets/Icons` as `mi-<name>` and are drawn with `Icon("name", size:)`. To add one, add its name to the list in the script that made them, or copy the desktop sprite's `<symbol>` path into a new imageset.
+- **Controls** come from `Views/Kit.swift`, drawn after the desktop's CSS: the spinner, the green switch, primary/ghost/danger buttons, labelled inputs with an accent focus border, tabs, search boxes, empty states, and the modal (in place of iOS alerts and action sheets).
+- Every screen uses Chriscord's own headers and round buttons instead of iOS navigation bars and toolbars. Swipe from the left edge still goes back.
+- What's still iOS's own: the keyboard, the system photo picker and Files browser, the share sheet, and the "Select more photos" screen. Apps can't restyle those.
+
 ## Video streaming
 
 The core runs a tiny HTTP server on 127.0.0.1, the same idea as the desktop's `/e2ee-file/` handler:

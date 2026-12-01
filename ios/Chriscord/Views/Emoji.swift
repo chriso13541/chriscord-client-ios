@@ -274,9 +274,9 @@ struct StickerView: View {
             if let art {
                 if let moving = art.animated { AnimatedImage(image: moving) } else { Image(uiImage: art.still).resizable().scaledToFit() }
             } else if failed {
-                Label(name, systemImage: "face.dashed").font(.callout).foregroundStyle(store.palette.textMuted)
+                IconLabel(name, icon: "sentiment_dissatisfied", size: 16, spacing: 4).font(.callout).foregroundStyle(store.palette.textMuted)
             } else {
-                ProgressView()
+                Spinner(size: 24)
             }
         }
         .frame(width: 160, height: 160, alignment: .leading)
@@ -313,8 +313,10 @@ struct FlowLayout: Layout {
 
 // MARK: - The picker
 
-/// Server emoji and standard ones. Picking gives "c:<id>" for a server
-/// emoji or the character itself.
+/// Server emoji and standard ones (and stickers, from the message box),
+/// laid out like the desktop's picker: a search box, tabs, and for the
+/// standard emoji a row to jump between categories. Picking gives "c:<id>"
+/// for a server emoji or the character itself.
 struct EmojiPicker: View {
     let onPick: (String) -> Void
     /// Given: a Stickers tab too (the message box's picker; picking one sends it).
@@ -326,32 +328,73 @@ struct EmojiPicker: View {
 
     private let columns = [GridItem(.adaptive(minimum: 44), spacing: 6)]
 
+    private var tabs: [ChriscordTabs.Tab] {
+        var t = [ChriscordTabs.Tab(id: 0, label: "Server", icon: "add_reaction"),
+                 ChriscordTabs.Tab(id: 1, label: "Emoji", icon: "mood")]
+        if onSticker != nil { t.append(ChriscordTabs.Tab(id: 2, label: "Stickers", icon: "sticker")) }
+        return t
+    }
+
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                Picker("", selection: $tab) {
-                    Text(store.customEmojis.isEmpty ? "Server" : "Server (\(store.pickableEmojis.count))").tag(0)
-                    Text("Emoji").tag(1)
-                    if onSticker != nil { Text("Stickers").tag(2) }
-                }
-                .pickerStyle(.segmented)
+        let p = store.palette
+        VStack(spacing: 10) {
+            HStack {
+                Text(onSticker == nil ? "Add a reaction" : "Emoji & stickers")
+                    .font(.headline)
+                    .foregroundStyle(p.textStrong)
+                Spacer()
+                CircleButton(icon: "close", label: "Close", size: 32) { dismiss() }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            SearchField(text: $search,
+                        prompt: tab == 0 ? "Find a server emoji" : tab == 1 ? "Find the perfect emoji" : "Find a sticker")
                 .padding(.horizontal, 14)
-                .padding(.bottom, 8)
-                ScrollView {
-                    if tab == 0 { serverGrid } else if tab == 1 { standardGrid } else { stickerGrid }
+            ChriscordTabs(selection: $tab, tabs: tabs)
+                .padding(.horizontal, 14)
+            Rectangle().fill(p.border).frame(height: 1)
+                .padding(.top, 2)
+            ScrollViewReader { proxy in
+                VStack(spacing: 0) {
+                    if tab == 1, search.isEmpty { categoryRow(proxy) }
+                    ScrollView {
+                        if tab == 0 { serverGrid } else if tab == 1 { standardGrid } else { stickerGrid }
+                    }
+                    .scrollDismissesKeyboard(.immediately)
                 }
             }
-            .background(store.palette.bgDark)
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: tab == 0 ? "Find a server emoji" : tab == 1 ? "Find an emoji" : "Find a sticker")
-            .navigationTitle("Emoji")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
-            .onAppear { if store.pickableEmojis.isEmpty { tab = 1 } }
-            .onChange(of: tab) { _, _ in search = "" }
         }
+        .background(p.bgMid)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .presentationBackground(p.bgMid)
+        .presentationCornerRadius(24)
+        .onAppear { if store.pickableEmojis.isEmpty { tab = 1 } }
+        .onChange(of: tab) { _, _ in search = "" }
+    }
+
+    /// Jump to a category (the desktop's rail, across the top): each shown
+    /// by its first emoji.
+    private func categoryRow(_ proxy: ScrollViewProxy) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(StandardEmoji.groups, id: \.name) { g in
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(g.name, anchor: .top) }
+                    } label: {
+                        Text(g.items.first?.0 ?? "•")
+                            .font(.system(size: 22))
+                            .frame(width: 40, height: 36)
+                            .background(store.palette.bgDark.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(EmojiPressStyle())
+                    .accessibilityLabel(g.name)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
     }
 
     private func pick(_ e: String) {
@@ -403,7 +446,7 @@ struct EmojiPicker: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(6)
-                        .background(store.palette.bgMid, in: RoundedRectangle(cornerRadius: 12))
+                        .background(store.palette.bgDark, in: RoundedRectangle(cornerRadius: 12))
                     }
                     .buttonStyle(EmojiPressStyle())
                     .accessibilityLabel("Sticker \(st.name)")
@@ -420,9 +463,11 @@ struct EmojiPicker: View {
                 let items = group.items.filter { q.isEmpty || group.name.lowercased().contains(q) || $0.1.contains(q) }
                 if !items.isEmpty {
                     Text(group.name.uppercased())
-                        .font(.caption.bold())
+                        .font(.caption.weight(.heavy))
+                        .tracking(0.5)
                         .foregroundStyle(store.palette.textMuted)
                         .padding(.horizontal, 14)
+                        .id(group.name)
                     LazyVGrid(columns: columns, spacing: 8) {
                         ForEach(items, id: \.0) { e in
                             Button { pick(e.0) } label: {
@@ -446,7 +491,7 @@ struct StickerThumb: View {
     @State private var art: EmojiArt?
     var body: some View {
         Group {
-            if let art { Image(uiImage: art.still).resizable().scaledToFit() } else { ProgressView() }
+            if let art { Image(uiImage: art.still).resizable().scaledToFit() } else { Spinner(size: 18) }
         }
         .task(id: id) { art = await EmojiImages.shared.load(id, sticker: true, core: store.core) }
     }

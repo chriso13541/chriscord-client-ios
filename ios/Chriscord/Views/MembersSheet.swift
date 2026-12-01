@@ -71,7 +71,7 @@ struct MembersSheet: View {
                 .padding(.bottom, 20)
                 .animation(.easeInOut(duration: 0.2), value: store.members.online)
             }
-            .overlay { if !loaded { ProgressView() } }
+            .overlay { if !loaded { Spinner(size: 26) } }
         }
         .background(p.bgDark)
         .presentationDetents([.medium, .large])
@@ -105,8 +105,7 @@ private struct MemberRow: View {
                         .lineLimit(1)
                     if store.members.bots?.contains(user) == true { BotBadge() }
                     if user == store.members.owner {
-                        Image(systemName: "crown.fill")
-                            .font(.system(size: 13))
+                        Icon("crown", size: 17)
                             .foregroundStyle(Color(hex: "#f0b232"))
                             .accessibilityLabel("Server owner")
                     }

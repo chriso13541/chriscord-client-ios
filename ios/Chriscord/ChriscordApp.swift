@@ -27,7 +27,9 @@ struct RootView: View {
         Group {
             switch store.phase {
             case .loading:
-                ProgressView()
+                Spinner(size: 28)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(store.palette.bgDark)
             case .needsAccount:
                 OnboardingView()
             case .locked(let username):
@@ -40,7 +42,7 @@ struct RootView: View {
     }
 }
 
-/// Errors and server notices, shown briefly at the top.
+/// Errors and server notices, shown briefly at the top (the desktop's toast).
 struct NoticeBanner: View {
     @Environment(ChatStore.self) private var store
 
@@ -48,8 +50,12 @@ struct NoticeBanner: View {
         if let text = store.notice {
             Text(text)
                 .font(.callout)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(store.palette.text)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(store.palette.bgLight, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(store.palette.border, lineWidth: 1))
+                .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
                 .padding(.horizontal)
                 .padding(.top, 6)
                 .transition(.move(edge: .top).combined(with: .opacity))

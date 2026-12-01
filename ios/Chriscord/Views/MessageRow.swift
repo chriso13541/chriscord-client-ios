@@ -100,19 +100,19 @@ struct MessageRow: View {
             Text(message.date, format: Self.timeFormat(for: message.date))
                 .font(.caption2)
                 .foregroundStyle(p.textMuted)
-            if message.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(p.textMuted) }
+            if message.pinned { Icon("keep", size: 13).foregroundStyle(p.textMuted) }
         }
     }
 
     @ViewBuilder private var content: some View {
         if message.isLocked {
-            Label("Waiting for someone in this channel to share its key with you", systemImage: "lock")
+            IconLabel("Waiting for someone in this channel to share its key with you", icon: "lock", size: 16, spacing: 6)
                 .font(.callout.italic())
                 .foregroundStyle(p.textMuted)
         } else if message.isProblem {
-            Label(message.content, systemImage: "exclamationmark.triangle.fill")
+            IconLabel(message.content, icon: "warning", size: 16, spacing: 6)
                 .font(.callout)
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color.ccYellow)
         } else if !message.content.isEmpty {
             MessageContentView(content: message.content, edited: message.edited)
         }
@@ -120,7 +120,7 @@ struct MessageRow: View {
 
     private var joinRow: some View {
         HStack(spacing: 10) {
-            Image(systemName: "arrow.right").foregroundStyle(.green)
+            Icon("arrow_forward", size: 18).foregroundStyle(Color.ccGreen)
             Text("**\(message.displayName)** joined the server.")
                 .font(.callout)
                 .foregroundStyle(p.textMuted)
@@ -171,7 +171,7 @@ private struct MediaThumb: View {
                     .fill(store.palette.bgMid)
                     .frame(width: 220, height: 160)
                     .overlay {
-                        if failed { Image(systemName: "photo").foregroundStyle(store.palette.textMuted) } else { ProgressView() }
+                        if failed { Icon("image", size: 28).foregroundStyle(store.palette.textMuted) } else { Spinner(size: 22) }
                     }
             }
         }
@@ -195,9 +195,12 @@ private struct MediaThumb: View {
     private var videoCard: some View {
         ZStack(alignment: .bottomLeading) {
             LinearGradient(colors: [store.palette.bgLight, .black], startPoint: .top, endPoint: .bottom)
-            Image(systemName: "play.circle.fill")
-                .font(.system(size: 52))
-                .foregroundStyle(.white.opacity(0.92), .black.opacity(0.35))
+            // The desktop's round play button.
+            Icon("play_arrow", size: 32)
+                .foregroundStyle(.white)
+                .frame(width: 56, height: 56)
+                .background(.black.opacity(0.55), in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             VStack(alignment: .leading, spacing: 1) {
                 Text(attachment.name).font(.caption.weight(.semibold)).lineLimit(1)
@@ -224,7 +227,7 @@ private struct FileChip: View {
             Task { loading = true; await open(); loading = false }
         } label: {
             HStack(spacing: 8) {
-                if loading { ProgressView() } else { Image(systemName: icon).foregroundStyle(store.palette.accent) }
+                if loading { Spinner(size: 22) } else { Icon(icon, size: 26).foregroundStyle(store.palette.accent) }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(attachment.name).font(.callout).lineLimit(1).foregroundStyle(store.palette.text)
                     Text(detail).font(.caption2).foregroundStyle(store.palette.textMuted)
@@ -238,10 +241,14 @@ private struct FileChip: View {
     }
 
     private var icon: String {
-        if attachment.mime.hasPrefix("image/") { return "photo" }
-        if attachment.mime.hasPrefix("video/") { return "film" }
-        if attachment.mime.hasPrefix("audio/") { return "waveform" }
-        return "doc"
+        // The desktop's file icons.
+        let name = attachment.name.lowercased()
+        if attachment.mime.hasPrefix("image/") { return "image" }
+        if attachment.mime.hasPrefix("video/") { return "video_file" }
+        if attachment.mime.hasPrefix("audio/") { return "audio_file" }
+        if attachment.mime == "application/pdf" || name.hasSuffix(".pdf") { return "picture_as_pdf" }
+        if ["zip", "7z", "rar", "gz", "tar", "xz"].contains((name as NSString).pathExtension) { return "folder_zip" }
+        return "draft"
     }
 
     private var detail: String {
@@ -259,10 +266,12 @@ private struct ReplyLine: View {
     @Environment(ChatStore.self) private var store
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "arrow.turn.up.right")
-                .font(.caption2)
-                .foregroundStyle(store.palette.textMuted)
-                .padding(.leading, 30)
+            // The desktop's reply spine: a line curving into the quoted message.
+            ReplySpine()
+                .stroke(store.palette.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .frame(width: 26, height: 10)
+                .offset(y: 4)
+                .padding(.leading, 18)
             if reply.deleted {
                 Text("Original message was deleted").font(.caption).italic().foregroundStyle(store.palette.textMuted)
             } else {
@@ -271,6 +280,19 @@ private struct ReplyLine: View {
                 Text(ContentPart.plain(reply.content)).font(.caption).foregroundStyle(store.palette.textMuted).lineLimit(1)
             }
         }
+    }
+}
+
+/// Up from the avatar's middle, then across to the quoted message.
+private struct ReplySpine: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let radius = min(6, r.height)
+        p.move(to: CGPoint(x: r.minX + 1, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX + 1, y: r.minY + radius))
+        p.addQuadCurve(to: CGPoint(x: r.minX + 1 + radius, y: r.minY + 1), control: CGPoint(x: r.minX + 1, y: r.minY + 1))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.minY + 1))
+        return p
     }
 }
 
@@ -307,43 +329,60 @@ private struct ReactionsRow: View {
     }
 }
 
-/// Editing one of your messages (long-press → Edit Message).
+/// Editing one of your messages (long-press → Edit Message), laid out
+/// like the desktop's modal: the box, then Cancel and Save.
 struct EditMessageSheet: View {
     let message: Message
     @Environment(ChatStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var saving = false
-    @FocusState private var focused: Bool
+    @State private var focused = false
+
+    private var unchanged: Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.typedToTokens(text) == message.content
+    }
 
     var body: some View {
-        NavigationStack {
-            TextField("Message", text: $text, axis: .vertical)
-                .lineLimit(3...12)
-                .focused($focused)
+        let p = store.palette
+        VStack(alignment: .leading, spacing: 12) {
+            SheetHeader(title: "Edit Message") { dismiss() }
+            ComposerTextView(text: $text, focused: $focused, placeholder: "Message",
+                             textColor: p.text, placeholderColor: p.textMuted, tint: p.accent,
+                             maxLines: 12) { _ in store.notice = "Pictures can’t be added to a message after it’s sent" }
                 .padding(14)
-                .background(store.palette.bgMid, in: RoundedRectangle(cornerRadius: 12))
-                .padding()
-                .frame(maxHeight: .infinity, alignment: .top)
-                .navigationTitle("Edit Message")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        if saving { ProgressView() } else {
-                            Button("Save") {
-                                saving = true
-                                Task {
-                                    if await store.edit(message, to: text) { dismiss() }
-                                    saving = false
-                                }
-                            }
-                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.typedToTokens(text) == message.content)
-                        }
-                    }
-                }
+                .background(p.bgDarkest, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused ? p.accent : p.border, lineWidth: 1))
+                .padding(.horizontal, 16)
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(.chriscord(.ghost))
+                Button(action: save) { WorkingLabel(text: "Save", working: saving) }
+                    .buttonStyle(.chriscord(.primary))
+                    .disabled(unchanged || saving)
+            }
+            .padding(.horizontal, 16)
+            Spacer(minLength: 0)
         }
+        .background(p.bgDark)
         .presentationDetents([.medium, .large])
-        .onAppear { text = store.tokensToTyped(message.content); focused = true }
+        .presentationDragIndicator(.visible)
+        .presentationBackground(p.bgDark)
+        .presentationCornerRadius(24)
+        .interactiveDismissDisabled(saving)
+        .onAppear {
+            text = store.tokensToTyped(message.content)
+            focused = true
+        }
+    }
+
+    private func save() {
+        guard !unchanged, !saving else { return }
+        saving = true
+        Task {
+            if await store.edit(message, to: text) { dismiss() }
+            saving = false
+        }
     }
 }

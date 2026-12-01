@@ -67,14 +67,13 @@ struct ChatView: View {
     /// Back, the channel name (tap: its members, like Discord), search.
     private var header: some View {
         HStack(spacing: 10) {
-            CircleButton(icon: "chevron.left", label: "Back") { dismiss() }
+            CircleButton(icon: "arrow_back", label: "Back") { dismiss() }
             Spacer(minLength: 0)
             Button { showingMembers = true } label: {
                 HStack(spacing: 4) {
                     Text("#").foregroundStyle(store.palette.textMuted)
                     Text(board.name).foregroundStyle(store.palette.textStrong).lineLimit(1)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .bold))
+                    Icon("chevron_right", size: 18)
                         .foregroundStyle(store.palette.textMuted)
                 }
                 .font(.headline)
@@ -85,7 +84,7 @@ struct ChatView: View {
             .buttonStyle(ChromePressStyle())
             .accessibilityLabel("#\(board.name), show members")
             Spacer(minLength: 0)
-            CircleButton(icon: "magnifyingglass", label: "Search") { searching = true }
+            CircleButton(icon: "search", label: "Search") { searching = true }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -100,7 +99,7 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if store.loadingOlder {
-                        ProgressView().frame(maxWidth: .infinity).padding()
+                        Spinner(size: 22).frame(maxWidth: .infinity).padding()
                     } else if store.historyLoaded && store.reachedTop {
                         ChannelStart(name: board.name)
                     }
@@ -110,7 +109,7 @@ struct ChatView: View {
                                    onReply: { replyingTo = message; composerFocused = true })
                     }
                     if store.loadingNewer {
-                        ProgressView().frame(maxWidth: .infinity).padding()
+                        Spinner(size: 22).frame(maxWidth: .infinity).padding()
                     }
                 }
                 .padding(.bottom, 8)
@@ -150,13 +149,13 @@ struct ChatView: View {
                 }
             }
             .overlay {
-                if !store.historyLoaded { ProgressView() }
+                if !store.historyLoaded { Spinner(size: 28) }
             }
             .overlay(alignment: .bottom) {
                 if !store.viewingLive {
                     Button { store.jumpToPresent() } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "arrow.down").font(.system(size: 12, weight: .bold))
+                            Icon("arrow_downward", size: 16)
                             Text("Jump to present").font(.subheadline.weight(.semibold))
                         }
                         .foregroundStyle(.white)
@@ -190,25 +189,33 @@ struct ChatView: View {
             if !store.typingUsers.isEmpty {
                 Text(typingText)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(store.palette.textMuted)
                     .padding(.horizontal, 16)
             }
             if let replyingTo {
-                HStack {
-                    Image(systemName: "arrowshape.turn.up.left.fill").font(.caption)
-                    Text("Replying to **\(replyingTo.displayName)**").font(.caption)
+                // The desktop's "Replying to" bar above the box.
+                HStack(spacing: 8) {
+                    Icon("reply", size: 16).foregroundStyle(store.palette.textMuted)
+                    Text("Replying to **\(replyingTo.displayName)**")
+                        .font(.caption)
+                        .foregroundStyle(store.palette.text)
                     Spacer()
-                    Button { self.replyingTo = nil } label: { Image(systemName: "xmark.circle.fill") }
-                        .foregroundStyle(.secondary)
+                    Button { self.replyingTo = nil } label: {
+                        Icon("cancel", size: 18).foregroundStyle(store.palette.textMuted)
+                    }
+                    .buttonStyle(ChromePressStyle())
+                    .accessibilityLabel("Cancel reply")
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(store.palette.bgMid, in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 12)
             }
             if !store.pending.isEmpty { pendingStrip }
             HStack(alignment: .bottom, spacing: 10) {
                 if store.can(Perm.attach) {
                     Button { attaching = true } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 17, weight: .semibold))
+                        Icon("add", size: 22)
                             .foregroundStyle(store.palette.text)
                             .frame(width: 36, height: 36)
                             .background(store.palette.bgMid, in: Circle())
@@ -225,8 +232,7 @@ struct ChatView: View {
                     .padding(.vertical, 9)
                     .overlay(alignment: .bottomTrailing) {
                         Button { pickingEmoji = true } label: {
-                            Image(systemName: "face.smiling")
-                                .font(.system(size: 19))
+                            Icon("mood", size: 24)
                                 .foregroundStyle(store.palette.textMuted)
                                 .frame(width: 36, height: 36)
                         }
@@ -234,10 +240,17 @@ struct ChatView: View {
                     }
                     .background(store.palette.bgMid, in: RoundedRectangle(cornerRadius: 20))
                     .onChange(of: draft) { _, new in noteTyping(new) }
+                // The desktop's send button: its paper plane, on the accent.
                 Button(action: send) {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
+                    Icon("send", size: 20)
+                        .foregroundStyle(canSend ? .white : store.palette.textMuted)
+                        .frame(width: 38, height: 38)
+                        .background(canSend ? store.palette.accent : store.palette.bgMid, in: Circle())
+                        .animation(.easeOut(duration: 0.15), value: canSend)
                 }
+                .buttonStyle(ChromePressStyle())
                 .disabled(!canSend)
+                .accessibilityLabel("Send")
             }
             .padding(.horizontal, 12)
         }
@@ -311,12 +324,12 @@ private struct ChannelStart: View {
     @Environment(ChatStore.self) private var store
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Image(systemName: "number")
-                .font(.title)
-                .frame(width: 56, height: 56)
+            Icon("tag", size: 36)
+                .foregroundStyle(store.palette.textStrong)
+                .frame(width: 64, height: 64)
                 .background(store.palette.bgMid, in: Circle())
-            Text("Welcome to #\(name)!").font(.title2.bold())
-            Text("This is the start of the channel.").foregroundStyle(.secondary)
+            Text("Welcome to #\(name)!").font(.title2.weight(.heavy)).foregroundStyle(store.palette.textStrong)
+            Text("This is the start of the channel.").foregroundStyle(store.palette.textMuted)
         }
         .padding(16)
     }
@@ -337,7 +350,7 @@ private struct PendingChip: View {
                     Image(uiImage: thumb).resizable().scaledToFill()
                 } else {
                     VStack(spacing: 4) {
-                        Image(systemName: item.isVideo ? "film" : "doc").font(.title3)
+                        Icon(item.isVideo ? "video_file" : "draft", size: 22)
                         Text(item.name).font(.system(size: 9)).lineLimit(2).multilineTextAlignment(.center)
                     }
                     .foregroundStyle(store.palette.textMuted)
@@ -346,7 +359,7 @@ private struct PendingChip: View {
                 switch item.state {
                 case .preparing:
                     Color.black.opacity(0.45)
-                    ProgressView().tint(.white)
+                    Spinner(size: 22, color: .white)
                 case .uploading:
                     Color.black.opacity(0.45)
                     ZStack {
@@ -358,11 +371,11 @@ private struct PendingChip: View {
                     .frame(width: 26, height: 26)
                 case .done:
                     if item.isVideo {
-                        Image(systemName: "play.fill").font(.caption).foregroundStyle(.white).shadow(radius: 2)
+                        Icon("play_arrow", size: 20).foregroundStyle(.white).shadow(radius: 2)
                     }
                 case .failed(let why):
-                    Color.red.opacity(0.55)
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.white)
+                    Color.ccRed.opacity(0.6)
+                    Icon("error", size: 22).foregroundStyle(.white)
                         .onTapGesture { store.notice = "\(item.name): \(why)" }
                 }
             }
@@ -370,9 +383,11 @@ private struct PendingChip: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
 
             Button(action: remove) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 18))
-                    .foregroundStyle(.white, .black.opacity(0.7))
+                Icon("close", size: 14)
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Color.black.opacity(0.75), in: Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 1))
             }
             .offset(x: 6, y: -6)
         }
