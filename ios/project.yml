@@ -1,0 +1,60 @@
+# XcodeGen spec: `brew install xcodegen`, then `xcodegen` in this folder makes
+# Chriscord.xcodeproj. (The .xcodeproj is generated — don't commit it.)
+name: Chriscord
+options:
+  bundleIdPrefix: net.generative-systems
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Your Apple ID's team (Xcode → Settings → Accounts). Can also be picked
+    # in Xcode under Signing & Capabilities after generating.
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Chriscord:
+    type: application
+    platform: iOS
+    sources:
+      - path: Chriscord
+    dependencies:
+      # Built by ../scripts/build-core.sh. gomobile makes a static framework,
+      # so it's linked, not embedded.
+      - framework: Frameworks/Chriscord.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.generative-systems.chriscord
+        # The Go framework's module is "Chriscord", so the app's Swift module
+        # needs a different name or `import Chriscord` imports the app itself.
+        PRODUCT_MODULE_NAME: ChriscordApp
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # Go's net package on iOS needs the system resolver library.
+        OTHER_LDFLAGS: ["-lresolv"]
+    info:
+      path: Chriscord/Info.plist
+      properties:
+        CFBundleDisplayName: Chriscord
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocalNetworkUsageDescription: Chriscord connects to chat servers on your local network, like a home server.
+        NSPhotoLibraryAddUsageDescription: Chriscord saves pictures and videos from chats to your photo library when you ask it to.
+        # Home servers are often plain http:// on the LAN or over a VPN.
+        # (Go's networking isn't bound by ATS, but anything Swift fetches is.)
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true

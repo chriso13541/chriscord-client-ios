@@ -1,0 +1,636 @@
+import Foundation
+import Observation
+import UIKit
+import Chriscord   // the Go core, built by scripts/build-core.sh
+
+/// The Go client is goroutine-safe; this just lets it cross actor lines.
+final class Core: @unchecked Sendable {
+    let c: ChriscordClient
+    init(c: ChriscordClient) { self.c = c }
+}
+
+/// Receives events from Go (on a background goroutine) and hands them to the
+/// store on the main queue, in order.
+final class EventBridge: NSObject, ChriscordEventHandlerProtocol {
+    weak var store: ChatStore?
+
+    func onEvent(_ kind: String?, payload: String?) {
+        let k = kind ?? "", p = payload ?? "{}"
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.store?.handle(kind: k, payload: p) }
+        }
+    }
+}
+
+/// Go methods that return a value *and* an error come into Swift as
+/// `foo(args, error: NSErrorPointer)` rather than `throws`; this turns them
+/// back into a throwing call: `try goCall { core.c.rooms($0) }`.
+func goCall<T>(_ body: (NSErrorPointer) -> T) throws -> T {
+    var err: NSError?
+    let value = body(&err)
+    if let err { throw err }
+    return value
+}
+
+/// Runs a blocking Go call off the main thread.
+func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    try await Task.detached(priority: .userInitiated) { try work() }.value
+}
+
+@MainActor
+@Observable
+final class ChatStore {
+    enum Phase: Equatable {
+        case loading
+        case needsAccount
+        case locked(username: String)
+        case ready
+    }
+
+    var phase: Phase = .loading
+    var username = ""
+    var servers: [SavedServer] = []
+
+    var connectedDomain: String?
+    var connecting = false
+    var rooms: [Room] = []
+
+    var currentBoard: Board?
+    var messages: [Message] = []
+    var historyLoaded = false
+    var loadingOlder = false
+    var reachedTop = false
+    var typingUsers: Set<String> = []
+
+    /// A short message shown as a banner (errors, "denied", …).
+    var notice: String?
+
+    /// While a chriscord.app sign-in waits for its emailed confirmation.
+    var cloudApproval: CloudApproval?
+
+    /// Bumped when someone's picture changes, so AvatarView refetches it.
+    var avatarVersions: [String: Int] = [:]
+
+    // The look (see Theme.swift). Like the desktop: on a server with its own
+    // theme you see the server's, unless "Use my own theme" is on.
+    private(set) var appearance = Appearance.default
+    private(set) var palette = Palette.standard
+    var ownAppearance = Appearance.default
+    var useOwnTheme = false
+    var serverAppearance: Appearance?
+    var serverBanner: UIImage?
+
+    // Roles: what you're allowed to do, and name colours.
+    var myPermissions = Perm.defaults
+    var nameColors: [String: Color] = [:]
+
+    let core: Core
+    private let bridge = EventBridge()
+    @ObservationIgnored private var wantConnected = false
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var typingTimers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var fileTasks: [String: Task<URL, Error>] = [:]
+
+    init() {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("chriscord", isDirectory: true)
+        core = Core(c: ChriscordNewClient(dir.path)!)
+        bridge.store = self
+        core.c.setHandler(bridge)
+    }
+
+    // MARK: - Account
+
+    func start() async {
+        guard core.c.hasAccount() else { phase = .needsAccount; return }
+        if let seed = Keychain.loadSeed() {
+            let core = self.core
+            if let name = try? await background({ try goCall { core.c.unlockSeed(seed, error: $0) } }) {
+                didUnlock(name)
+                return
+            }
+            Keychain.deleteSeed()
+        }
+        phase = .locked(username: core.c.storedUsername())
+    }
+
+    func importAccount(data: Data, passphrase: String, remember: Bool) async throws {
+        let core = self.core
+        let name = try await background { try goCall { core.c.importAccount(data, passphrase: passphrase, error: $0) } }
+        if remember { Keychain.saveSeed(core.c.exportSeedHex()) }
+        didUnlock(name)
+    }
+
+    func createAccount(username: String, passphrase: String, remember: Bool) async throws {
+        let core = self.core
+        let name = try await background { try goCall { core.c.createAccount(username, passphrase: passphrase, error: $0) } }
+        if remember { Keychain.saveSeed(core.c.exportSeedHex()) }
+        didUnlock(name)
+    }
+
+    /// Signs in with a chriscord.app account (username + password). The
+    /// first time on this phone it waits for the emailed confirmation link
+    /// (cloudApproval is set meanwhile).
+    func cloudSignIn(username: String, password: String, remember: Bool) async throws {
+        let core = self.core
+        let device = UIDevice.current.name
+        defer { cloudApproval = nil }
+        let name = try await background {
+            try goCall { core.c.cloudSign(in: username, password: password, deviceName: device, error: $0) }
+        }
+        if remember { Keychain.saveSeed(core.c.exportSeedHex()) }
+        didUnlock(name)
+    }
+
+    func cancelCloudSignIn() {
+        core.c.cancelCloudSignIn()
+    }
+
+    /// Crops to a square, shrinks to 512px, and saves it as your picture
+    /// (the server asks for it and passes it on to everyone).
+    func setProfilePicture(_ image: UIImage) async {
+        guard let data = ChatStore.avatarJPEG(image) else { notice = "Couldn't read that picture"; return }
+        let core = self.core
+        do {
+            try await background { try core.c.setProfilePicture(data) }
+            AvatarCache.shared.invalidate(username)
+            avatarVersions[username, default: 0] += 1
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    static func avatarJPEG(_ image: UIImage, side: CGFloat = 512) -> Data? {
+        let w = image.size.width, h = image.size.height
+        guard w > 0, h > 0 else { return nil }
+        let crop = min(w, h)
+        let scale = min(1, side / crop)
+        let out = CGSize(width: crop * scale, height: crop * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let img = UIGraphicsImageRenderer(size: out, format: format).image { _ in
+            image.draw(in: CGRect(x: -(w - crop) / 2 * scale, y: -(h - crop) / 2 * scale,
+                                  width: w * scale, height: h * scale))
+        }
+        return img.jpegData(compressionQuality: 0.85)
+    }
+
+    func unlock(passphrase: String, remember: Bool) async throws {
+        let core = self.core
+        let name = try await background { try goCall { core.c.unlock(passphrase, error: $0) } }
+        if remember { Keychain.saveSeed(core.c.exportSeedHex()) }
+        didUnlock(name)
+    }
+
+    func forgetAccount() {
+        wantConnected = false
+        Keychain.deleteSeed()
+        core.c.forgetAccount()
+        resetServerState()
+        connectedDomain = nil
+        phase = .needsAccount
+    }
+
+    func lock() {
+        wantConnected = false
+        Keychain.deleteSeed()
+        core.c.disconnect()
+        resetServerState()
+        connectedDomain = nil
+        phase = .locked(username: core.c.storedUsername())
+    }
+
+    private func didUnlock(_ name: String) {
+        username = name
+        reloadServers()
+        loadOwnAppearance()
+        phase = .ready
+    }
+
+    // MARK: - Look
+
+    /// Your theme from the desktop (client-settings.json, which comes with
+    /// the account key and with chriscord.app sign-in).
+    func loadOwnAppearance() {
+        let raw = core.c.clientSettings()
+        guard let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            ownAppearance = .default
+            refreshLook()
+            return
+        }
+        ownAppearance = (obj["appearance"] as? [String: Any]).map { Appearance(settings: $0) } ?? .default
+        useOwnTheme = (obj["appearanceOverride"] as? Bool) ?? false
+        refreshLook()
+    }
+
+    /// The connected server's theme, background and banner.
+    func loadServerLook() async {
+        guard let domain = connectedDomain else { return }
+        let core = self.core
+        guard let json = try? await background({ try goCall { core.c.serverInfo(domain, error: $0) } }),
+              let data = json.data(using: .utf8),
+              let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              connectedDomain == domain else { return }
+        var bg: UIImage?
+        var server: Appearance?
+        if let t = info["theme"] as? [String: Any] {
+            if ((t["bg_updated_at"] as? Double) ?? 0) > 0,
+               let d = try? await background({ try core.c.serverThemeBackground() }) {
+                bg = UIImage(data: d)
+            }
+            let a = Appearance(serverTheme: t, image: bg)
+            // A server still on the default look doesn't override yours.
+            if a.base != nil || a.accent != nil || a.image != nil { server = a }
+        }
+        var banner: UIImage?
+        if ((info["banner_updated_at"] as? Double) ?? 0) > 0,
+           let d = try? await background({ try core.c.serverBanner() }) {
+            banner = UIImage(data: d)
+        }
+        guard connectedDomain == domain else { return }
+        serverAppearance = server
+        serverBanner = banner
+        refreshLook()
+    }
+
+    func refreshLook() {
+        let a = (connectedDomain != nil && !useOwnTheme) ? (serverAppearance ?? ownAppearance) : ownAppearance
+        guard a != appearance else { return }
+        appearance = a
+        palette = Palette(a)
+    }
+
+    func setUseOwnTheme(_ on: Bool) {
+        useOwnTheme = on
+        refreshLook()
+    }
+
+    // MARK: - Roles
+
+    func loadRoles() async {
+        let core = self.core
+        guard let json = try? await background({ try goCall { core.c.roles($0) } }),
+              let data = json.data(using: .utf8),
+              let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        let roles = ((d["roles"] as? [[String: Any]]) ?? [])
+            .sorted { (($0["position"] as? Double) ?? 0) > (($1["position"] as? Double) ?? 0) }
+        let members = (d["members"] as? [String: [String]]) ?? [:]
+        var colors: [String: Color] = [:]
+        for (user, ids) in members {
+            if let r = roles.first(where: { ids.contains(($0["id"] as? String) ?? "") && !((($0["color"] as? String) ?? "").isEmpty) }),
+               let c = r["color"] as? String, c.hasPrefix("#"), c.count == 7 {
+                colors[user] = Color(hex: c)
+            }
+        }
+        nameColors = colors
+        let version = (d["permissions_version"] as? Double).map(Int.init) ?? 0
+        var perms = (d["my_permissions"] as? Double).map(Int.init) ?? Perm.defaults
+        perms |= version < 2 ? Perm.legacyFree : (version < 3 ? Perm.listen : 0)
+        if perms & Perm.admin != 0 { perms = Perm.all }
+        myPermissions = perms
+    }
+
+    func can(_ p: Int) -> Bool { myPermissions & p == p }
+
+    // MARK: - Message actions (the long-press menu)
+
+    func edit(_ m: Message, to text: String) async -> Bool {
+        let core = self.core, id = m.id
+        do {
+            try await background { try core.c.editMessage(id, text: text) }
+            return true
+        } catch { notice = error.localizedDescription; return false }
+    }
+
+    func delete(_ m: Message) async {
+        let core = self.core, id = m.id
+        do { try await background { try core.c.deleteMessage(id) } } catch { notice = error.localizedDescription }
+    }
+
+    func togglePin(_ m: Message) async {
+        let core = self.core, id = m.id, on = !m.pinned
+        do { try await background { try core.c.setPinned(id, pinned: on) } } catch { notice = error.localizedDescription }
+    }
+
+    func toggleReaction(_ m: Message, _ emoji: String) async {
+        let mine = m.reactions?.first { $0.emoji == emoji }?.users?.contains(username) ?? false
+        let core = self.core, id = m.id
+        do { try await background { try core.c.react(id, emoji: emoji, on: !mine) } } catch { notice = error.localizedDescription }
+    }
+
+    func messageLink(_ m: Message) -> String {
+        var base = (connectedDomain ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !base.contains("://") { base = "http://" + base }
+        return "\(base)/channels/\(m.boardID)/\(m.id)"
+    }
+
+    /// A local URL that streams (decrypting as it goes) a video or picture.
+    func streamURL(for att: Attachment) throws -> URL {
+        guard let id = att.id, !id.isEmpty else { throw CocoaError(.fileNoSuchFile) }
+        let s = try goCall { core.c.streamURL(id, error: $0) }
+        guard let url = URL(string: s) else { throw CocoaError(.fileNoSuchFile) }
+        return url
+    }
+
+    // MARK: - Servers
+
+    func reloadServers() {
+        servers = [SavedServer].decode(core.c.servers()) ?? []
+    }
+
+    /// Joins or rejoins a saved server (or a new address).
+    func connect(to domain: String, serverKey: String = "") async throws {
+        connecting = true
+        defer { connecting = false }
+        wantConnected = false
+        reconnectTask?.cancel()
+        connectedDomain = nil
+        resetServerState()
+        let core = self.core
+        try await background { try core.c.connect(domain, serverKey: serverKey) }
+        wantConnected = true
+        connectedDomain = core.c.domain()
+        username = core.c.username()
+        reloadServers()
+        refreshLook()
+        Task { await loadServerLook() }
+        Task { await loadRoles() }
+        try await loadRooms()
+    }
+
+    func join(invite link: String) async throws {
+        connecting = true
+        defer { connecting = false }
+        wantConnected = false
+        reconnectTask?.cancel()
+        connectedDomain = nil
+        resetServerState()
+        let core = self.core
+        try await background { try core.c.joinInvite(link) }
+        wantConnected = true
+        connectedDomain = core.c.domain()
+        username = core.c.username()
+        reloadServers()
+        refreshLook()
+        Task { await loadServerLook() }
+        Task { await loadRoles() }
+        try await loadRooms()
+    }
+
+    func serverInfo(_ address: String) async -> ServerInfo? {
+        let core = self.core
+        guard let resolved = try? await background({ try goCall { core.c.resolveServerAddress(address, error: $0) } }),
+              let json = try? await background({ try goCall { core.c.serverInfo(resolved, error: $0) } }) else { return nil }
+        return ServerInfo.decode(json)
+    }
+
+    func removeServer(_ s: SavedServer) {
+        core.c.removeServer(s.domain)
+        reloadServers()
+    }
+
+    func leaveServer() {
+        wantConnected = false
+        core.c.disconnect()
+        resetServerState()
+        connectedDomain = nil
+        refreshLook()
+    }
+
+    func loadRooms() async throws {
+        let core = self.core
+        let json = try await background { try goCall { core.c.rooms($0) } }
+        rooms = [Room].decode(json) ?? []
+    }
+
+    private func resetServerState() {
+        AvatarCache.shared.clear()
+        serverAppearance = nil
+        serverBanner = nil
+        nameColors = [:]
+        myPermissions = Perm.defaults
+        rooms = []
+        currentBoard = nil
+        messages = []
+        historyLoaded = false
+        reachedTop = false
+        typingUsers = []
+    }
+
+    // MARK: - Channels
+
+    func open(_ board: Board) {
+        currentBoard = board
+        messages = []
+        historyLoaded = false
+        reachedTop = false
+        typingUsers = []
+        let core = self.core, id = board.id
+        Task {
+            do { try await background { try core.c.subscribe(id) } } catch { notice = error.localizedDescription }
+        }
+    }
+
+    func close(_ board: Board) {
+        if currentBoard?.id == board.id { currentBoard = nil }
+    }
+
+    func loadOlder() async {
+        guard let board = currentBoard, let first = messages.first, !loadingOlder, !reachedTop else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        let core = self.core
+        let boardID = board.id, firstID = first.id
+        do {
+            let json = try await background { try goCall { core.c.olderMessages(boardID, beforeID: firstID, error: $0) } }
+            let older = [Message].decode(json) ?? []
+            guard currentBoard?.id == boardID else { return }
+            if older.isEmpty { reachedTop = true; return }
+            let known = Set(messages.map(\.id))
+            messages.insert(contentsOf: older.filter { !known.contains($0.id) }, at: 0)
+            if older.count < 50 { reachedTop = true }
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    /// Sends a message; false (with a notice) if it couldn't be sent.
+    func send(_ text: String, replyTo: String? = nil) async -> Bool {
+        guard let board = currentBoard else { return false }
+        let core = self.core
+        let boardID = board.id, reply = replyTo ?? ""
+        do {
+            try await background { try core.c.send(boardID, text: text, replyTo: reply) }
+            return true
+        } catch {
+            notice = error.localizedDescription
+            return false
+        }
+    }
+
+    func setTyping(_ typing: Bool) {
+        let core = self.core
+        Task.detached { core.c.sendTyping(typing) } // a socket write: never on the main thread
+    }
+
+    // MARK: - Attachments
+
+    /// Downloads and decrypts an attachment into the cache (once), returning
+    /// where it is. The file name stays the original one, so Quick Look and
+    /// the share sheet show it properly.
+    func fileURL(for att: Attachment) async throws -> URL {
+        guard let id = att.id, !id.isEmpty else { throw CocoaError(.fileNoSuchFile) }
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let folder = caches.appendingPathComponent("files", isDirectory: true)
+            .appendingPathComponent(ChatStore.safeName(id), isDirectory: true)
+        let dest = folder.appendingPathComponent(ChatStore.safeName(att.name.isEmpty ? "file" : att.name))
+        if FileManager.default.fileExists(atPath: dest.path) { return dest }
+        if let t = fileTasks[id] { return try await t.value }
+        let core = self.core, path = dest.path
+        let t = Task<URL, Error> {
+            try await background { try core.c.saveFile(id, destPath: path) }
+            return dest
+        }
+        fileTasks[id] = t
+        defer { fileTasks[id] = nil }
+        return try await t.value
+    }
+
+    static func safeName(_ s: String) -> String {
+        let bad = CharacterSet(charactersIn: "/\\:?*\"<>|").union(.controlCharacters)
+        let cleaned = s.components(separatedBy: bad).joined(separator: "_")
+        return cleaned.trimmingCharacters(in: CharacterSet(charactersIn: ".")).isEmpty ? "file" : cleaned
+    }
+
+    // MARK: - Staying connected
+
+    /// iOS freezes the app in the background, leaving a dead socket behind;
+    /// close it cleanly now and reconnect when the app comes back.
+    func enteredBackground() {
+        if wantConnected { core.c.disconnect() }
+    }
+
+    /// Called when the app comes back to the foreground: iOS kills sockets
+    /// in the background, so reconnect and reload the open channel.
+    func becameActive() {
+        guard wantConnected, let domain = connectedDomain, !core.c.isConnected() else { return }
+        reconnect(domain: domain)
+    }
+
+    private func reconnect(domain: String) {
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            var delay: UInt64 = 1
+            while !Task.isCancelled {
+                guard let self, self.wantConnected else { return }
+                let core = self.core
+                do {
+                    try await background { try core.c.connect(domain, serverKey: "") }
+                    if let b = self.currentBoard { try? core.c.subscribe(b.id) }
+                    try? await self.loadRooms()
+                    return
+                } catch {
+                    try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                    delay = min(delay * 2, 30)
+                }
+            }
+        }
+    }
+
+    // MARK: - Events from Go
+
+    func handle(kind: String, payload: String) {
+        switch kind {
+        case "history":
+            guard let h = HistoryEvent.decode(payload), h.boardID == currentBoard?.id else { return }
+            messages = h.messages
+            historyLoaded = true
+            reachedTop = h.messages.count < 50
+        case "message":
+            guard let m = Message.decode(payload), m.boardID == currentBoard?.id else { return }
+            if let i = messages.firstIndex(where: { $0.id == m.id }) { messages[i] = m } else { messages.append(m) }
+            typingUsers.remove(m.username)
+        case "edit":
+            guard let e = EditEvent.decode(payload), let i = messages.firstIndex(where: { $0.id == e.id }) else { return }
+            messages[i].content = e.content
+            messages[i].e2ee = e.e2ee
+            messages[i].edited = true
+        case "delete":
+            guard let d = DeleteEvent.decode(payload) else { return }
+            messages.removeAll { $0.id == d.id }
+        case "typing":
+            guard let t = TypingEvent.decode(payload), t.username != username else { return }
+            typingTimers[t.username]?.cancel()
+            if t.typing {
+                typingUsers.insert(t.username)
+                typingTimers[t.username] = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    if !Task.isCancelled { self?.typingUsers.remove(t.username) }
+                }
+            } else {
+                typingUsers.remove(t.username)
+            }
+        case "rooms":
+            Task { try? await loadRooms() }
+        case "pfp_updated":
+            if let d = [String: String].decode(payload), let user = d["username"] {
+                AvatarCache.shared.invalidate(user)
+                avatarVersions[user, default: 0] += 1
+            }
+        case "reaction":
+            guard let d = payload.data(using: .utf8),
+                  let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                  let id = r["id"] as? String, let emoji = r["emoji"] as? String, let user = r["username"] as? String,
+                  let i = messages.firstIndex(where: { $0.id == id }) else { return }
+            let on = (r["on"] as? Bool) ?? false
+            var list = messages[i].reactions ?? []
+            if let j = list.firstIndex(where: { $0.emoji == emoji }) {
+                var users = list[j].users ?? []
+                if on, !users.contains(user) { users.append(user); list[j].count += 1 }
+                if !on, let k = users.firstIndex(of: user) { users.remove(at: k); list[j].count -= 1 }
+                list[j].users = users
+                if list[j].count <= 0 { list.remove(at: j) }
+            } else if on {
+                list.append(Reaction(emoji: emoji, count: 1, users: [user]))
+            }
+            messages[i].reactions = list
+        case "pin":
+            guard let d = payload.data(using: .utf8),
+                  let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                  let id = r["id"] as? String, let i = messages.firstIndex(where: { $0.id == id }) else { return }
+            messages[i].pinned = (r["pinned"] as? Bool) ?? false
+        case "roles":
+            Task { await loadRoles() }
+        case "server_updated":
+            Task { await loadServerLook() }
+        case "cloud_approval":
+            let a = CloudApproval.decode(payload)
+            cloudApproval = (a?.email == nil) ? nil : a
+        case "denied":
+            if let d = [String: String].decode(payload) { notice = d["message"] }
+        case "kicked":
+            wantConnected = false
+            notice = "You were removed from this server."
+            resetServerState()
+            connectedDomain = nil
+        case "disconnected":
+            if wantConnected, let domain = connectedDomain,
+               UIApplication.shared.applicationState == .active {
+                reconnect(domain: domain)
+            }
+        default:
+            break
+        }
+    }
+}
+
+/// Permission bits (the desktop's PERM).
+enum Perm {
+    static let send = 1, attach = 2, react = 4, manage = 8, connect = 16, kick = 32, ban = 64, pin = 128, admin = 256
+    static let view = 1 << 11, history = 1 << 12, invite = 1 << 13, nick = 1 << 14, embed = 1 << 16
+    static let speak = 1 << 17, video = 1 << 18, listen = 1 << 23
+    static let all = (1 << 26) - 1
+    static let defaults = send | attach | react | connect | pin | view | history | invite | nick | embed | speak | video | listen
+    static let legacyFree = view | history | invite | nick | embed | speak | video | listen
+}

@@ -1,0 +1,8 @@
+# generated
+ios/Chriscord.xcodeproj/
+ios/Frameworks/
+ios/Chriscord/Info.plist
+*.xcuserstate
+xcuserdata/
+DerivedData/
+.DS_Store

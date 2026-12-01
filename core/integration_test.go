@@ -1,0 +1,289 @@
+//go:build integration
+
+package chriscord
+
+// Runs the core against a real chriscord-server:
+//
+//	CHRISCORD_TEST_SERVER=http://127.0.0.1:7070 CHRISCORD_TEST_KEY=<server key> \
+//	  go test -tags integration -run Integration -v ./...
+//
+// The server needs at least one text channel. "alice" stands in for the
+// desktop app (she makes the channel's key, which the phone can't yet).
+
+import (
+	"bytes"
+	"crypto/mlkem"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"image"
+	pngenc "image/png"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+type recorder struct{ ch chan [2]string }
+
+func (r *recorder) OnEvent(kind, payload string) { r.ch <- [2]string{kind, payload} }
+
+func (r *recorder) wait(t *testing.T, kind string, match func(string) bool) string {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case ev := <-r.ch:
+			if ev[0] == kind && (match == nil || match(ev[1])) {
+				return ev[1]
+			}
+		case <-deadline:
+			t.Fatalf("no %q event", kind)
+		}
+	}
+}
+
+func newUser(t *testing.T, name string) (*Client, *recorder) {
+	c := NewClient(t.TempDir())
+	rec := &recorder{ch: make(chan [2]string, 256)}
+	c.SetHandler(rec)
+	if _, err := c.CreateAccount(name, "pw"); err != nil {
+		t.Fatal(err)
+	}
+	return c, rec
+}
+
+// desktopNewGeneration does what the desktop's newGeneration does (minus the
+// roster check): a fresh key, sealed for every member with published keys.
+func desktopNewGeneration(t *testing.T, c *Client, boardID string) {
+	bk, err := c.e2.fetch(boardID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := bk.latest + 1
+	key := make([]byte, 32)
+	rand.Read(key)
+	var boxes []map[string]string
+	for _, m := range bk.members {
+		enc, ok := memberEncKey(m)
+		if !ok || m.PQKey == nil {
+			continue
+		}
+		ek := mustEK(t, *m.PQKey)
+		box, err := sealBox(c.id, m.PublicKey, enc, ek, boardID, gen, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		boxes = append(boxes, map[string]string{"recipient": strings.ToLower(m.PublicKey), "box": box})
+	}
+	if err := c.call("POST", "/api/boards/"+boardID+"/keys", map[string]interface{}{"generation": gen, "boxes": boxes}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// desktopSharePending is the desktop's runPending: seal keys we hold for
+// members who are waiting on them.
+func desktopSharePending(t *testing.T, c *Client) int {
+	var r struct {
+		Pending []struct {
+			BoardID    string `json:"board_id"`
+			Generation int    `json:"generation"`
+			Recipient  member `json:"recipient"`
+		} `json:"pending"`
+	}
+	if err := c.call("GET", "/api/e2ee/pending", nil, &r); err != nil {
+		t.Fatal(err)
+	}
+	var boxes []map[string]interface{}
+	for _, p := range r.Pending {
+		enc, ok := memberEncKey(p.Recipient)
+		if !ok || p.Recipient.PQKey == nil {
+			continue
+		}
+		c.e2.fetch(p.BoardID)
+		key := c.e2.key(p.BoardID, p.Generation)
+		if key == nil {
+			continue
+		}
+		box, _ := sealBox(c.id, p.Recipient.PublicKey, enc, mustEK(t, *p.Recipient.PQKey), p.BoardID, p.Generation, key)
+		boxes = append(boxes, map[string]interface{}{"board_id": p.BoardID, "generation": p.Generation,
+			"recipient": strings.ToLower(p.Recipient.PublicKey), "box": box})
+	}
+	if len(boxes) > 0 {
+		if err := c.call("POST", "/api/e2ee/boxes", map[string]interface{}{"boxes": boxes}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return len(boxes)
+}
+
+func TestIntegration(t *testing.T) {
+	server, skey := os.Getenv("CHRISCORD_TEST_SERVER"), os.Getenv("CHRISCORD_TEST_KEY")
+	if server == "" {
+		t.Skip("CHRISCORD_TEST_SERVER not set")
+	}
+	suffix := time.Now().Format("150405")
+	alice, aliceEv := newUser(t, "alice"+suffix)
+	phone, phoneEv := newUser(t, "phone"+suffix)
+
+	if err := alice.Connect(server, skey); err != nil {
+		t.Fatalf("alice connect: %v", err)
+	}
+	if err := phone.Connect(strings.TrimPrefix(server, "http://"), skey); err != nil { // bare address: resolved
+		t.Fatalf("phone connect: %v", err)
+	}
+	if !strings.Contains(phone.Servers(), skey) {
+		t.Fatal("server not saved with its key")
+	}
+
+	roomsJSON, err := phone.Rooms()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rooms []room
+	json.Unmarshal([]byte(roomsJSON), &rooms)
+	boardID := ""
+	for _, r := range rooms {
+		if r.RoomType == "text" && len(r.Boards) > 0 {
+			boardID = r.Boards[0].ID
+		}
+	}
+	if boardID == "" {
+		t.Fatal("no text channel on the test server")
+	}
+	t.Logf("rooms: %s", roomsJSON)
+
+	time.Sleep(500 * time.Millisecond) // both have published their keys
+	phone.e2.ensurePublished()
+	alice.e2.ensurePublished()
+
+	// A brand-new channel (no key) or one needing rotation: the phone refuses.
+	if bk, _ := phone.e2.fetch(boardID); bk.latest == 0 {
+		if err := phone.Send(boardID, "should not go", ""); err != errNeedsDesktop {
+			t.Fatalf("expected errNeedsDesktop, got %v", err)
+		}
+	}
+
+	desktopNewGeneration(t, alice, boardID)
+	if err := alice.Subscribe(boardID); err != nil {
+		t.Fatal(err)
+	}
+	aliceEv.wait(t, "history", nil)
+	if err := alice.Send(boardID, "hello from the desktop "+suffix, ""); err != nil {
+		t.Fatal(err)
+	}
+	aliceEv.wait(t, "message", nil)
+
+	// The phone opens the channel: history arrives decrypted and verified.
+	if err := phone.Subscribe(boardID); err != nil {
+		t.Fatal(err)
+	}
+	hist := phoneEv.wait(t, "history", nil)
+	var h struct {
+		Messages []message `json:"messages"`
+	}
+	json.Unmarshal([]byte(hist), &h)
+	last := h.Messages[len(h.Messages)-1]
+	if last.Content != "hello from the desktop "+suffix || last.E2EE != "ok" {
+		t.Fatalf("history last message: %+v", last)
+	}
+
+	// The phone sends; the desktop side gets it decrypted, signature checked.
+	if err := phone.Send(boardID, "hi back from iOS "+suffix, last.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := aliceEv.wait(t, "message", func(p string) bool { return strings.Contains(p, "iOS "+suffix) })
+	var m message
+	json.Unmarshal([]byte(got), &m)
+	if m.E2EE != "ok" || m.Username != phone.Username() || m.Reply == nil || !strings.Contains(m.Reply.Content, "desktop") {
+		t.Fatalf("alice received: %s", got)
+	}
+
+	// Profile picture set on the phone reaches the other side.
+	var png bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	pngenc.Encode(&png, img)
+	if err := phone.SetProfilePicture(png.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	aliceEv.wait(t, "pfp_updated", func(p string) bool { return strings.Contains(p, phone.Username()) })
+	if got, err := alice.Avatar(phone.Username()); err != nil || !bytes.Equal(got, png.Bytes()) {
+		t.Fatalf("alice sees phone's pfp: %d bytes, %v", len(got), err)
+	}
+
+	// The long-press actions on the phone's own message.
+	if err := phone.EditMessage(m.ID, "edited on iOS "+suffix); err != nil {
+		t.Fatal(err)
+	}
+	ed := aliceEv.wait(t, "edit", func(p string) bool { return strings.Contains(p, m.ID) })
+	if !strings.Contains(ed, "edited on iOS "+suffix) || !strings.Contains(ed, `"e2ee":"ok"`) {
+		t.Fatalf("edit as alice sees it: %s", ed)
+	}
+	if err := phone.React(m.ID, "🔥", true); err != nil {
+		t.Fatal(err)
+	}
+	aliceEv.wait(t, "reaction", func(p string) bool { return strings.Contains(p, "🔥") && strings.Contains(p, `"on":true`) })
+	if err := phone.SetPinned(m.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	aliceEv.wait(t, "pin", func(p string) bool { return strings.Contains(p, m.ID) && strings.Contains(p, `"pinned":true`) })
+	if roles, err := phone.Roles(); err != nil || !strings.Contains(roles, "my_permissions") {
+		t.Fatalf("roles: %.200s %v", roles, err)
+	}
+
+	// Older pages.
+	if _, err := phone.OlderMessages(boardID, h.Messages[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Joining by invite link: locked at first, opens once keys are shared.
+	var inv struct {
+		Code string `json:"code"`
+	}
+	if err := alice.call("POST", "/api/invites", nil, &inv); err != nil {
+		t.Logf("invite skipped (alice can't create invites here: %v)", err)
+		return
+	}
+	carol, carolEv := newUser(t, "carol"+suffix)
+	if err := carol.JoinInvite(server + "/invite/" + inv.Code); err != nil {
+		t.Fatalf("join with invite: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	carol.e2.ensurePublished()
+	carol.Subscribe(boardID)
+	hist = carolEv.wait(t, "history", nil)
+	if !strings.Contains(hist, `"e2ee":"locked"`) {
+		t.Fatalf("expected locked history before keys are shared: %.300s", hist)
+	}
+	if n := desktopSharePending(t, alice); n == 0 {
+		t.Fatal("nothing pending for carol")
+	}
+	carolEv.wait(t, "keys", nil)
+	hist = carolEv.wait(t, "history", nil)
+	if !strings.Contains(hist, "edited on iOS "+suffix) {
+		t.Fatalf("history after keys: %.300s", hist)
+	}
+
+	// Deleting: your own message, from the phone.
+	if err := phone.DeleteMessage(m.ID); err != nil {
+		t.Fatal(err)
+	}
+	carolEv.wait(t, "delete", func(p string) bool { return strings.Contains(p, m.ID) })
+	if err := alice.DeleteMessage(last.ID); err != nil { // alice's own: fine
+		t.Fatal(err)
+	}
+
+}
+
+func mustEK(t *testing.T, hexKey string) *mlkem.EncapsulationKey768 {
+	b, err := hex.DecodeString(hexKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ek, err := mlkem.NewEncapsulationKey768(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ek
+
+}

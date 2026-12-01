@@ -1,0 +1,322 @@
+import SwiftUI
+import UIKit
+import AVKit
+import Photos
+
+/// The full-screen picture/video viewer — the desktop's lightbox, done the
+/// iOS way: it zooms out of the thumbnail you tapped (and back into it when
+/// closed — swipe down or tap ✕), pinch or double-tap to zoom, swipe
+/// sideways through the message's pictures and videos. Videos stream as
+/// they decrypt, so they start right away.
+struct MediaViewer: View {
+    let items: [Attachment]
+    let message: Message
+    let namespace: Namespace.ID
+    @State var index: Int
+
+    @Environment(ChatStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var chrome = true
+    @State private var zoomed = false
+    @State private var working = false
+    @State private var share: ShareItem?
+
+    private var current: Attachment { items[min(index, items.count - 1)] }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            TabView(selection: $index) {
+                ForEach(Array(items.enumerated()), id: \.offset) { i, att in
+                    Group {
+                        if att.isVideo {
+                            VideoPage(attachment: att, isCurrent: i == index)
+                        } else {
+                            ImagePage(attachment: att, zoomed: $zoomed) { withAnimation(.easeOut(duration: 0.15)) { chrome.toggle() } }
+                        }
+                    }
+                    .tag(i)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .ignoresSafeArea()
+            .scrollDisabled(zoomed) // a zoomed picture pans instead of paging
+
+            if chrome { header.transition(.opacity) }
+        }
+        .statusBarHidden(!chrome)
+        .interactiveDismissDisabled(zoomed)
+        .navigationTransition(.zoom(sourceID: current.id ?? "", in: namespace))
+        .sheet(item: $share) { ActivityView(items: [$0.url]) }
+        .preferredColorScheme(.dark)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            AvatarView(username: message.username, size: 34)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(message.displayName).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Text(message.date.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption).foregroundStyle(.white.opacity(0.6))
+            }
+            .lineLimit(1)
+            Spacer(minLength: 8)
+            if items.count > 1 {
+                Text("\(index + 1) of \(items.count)").font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
+            }
+            HStack(spacing: 2) {
+                if working {
+                    ProgressView().tint(.white).frame(width: 40, height: 40)
+                } else {
+                    barButton("square.and.arrow.down", "Save to Photos") { Task { await save() } }
+                    barButton("square.and.arrow.up", "Share") { Task { await shareCurrent() } }
+                }
+                barButton("xmark", "Close") { dismiss() }
+            }
+            .padding(3)
+            .background(.ultraThinMaterial, in: Capsule())
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 24)
+        .background(LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func barButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white).frame(width: 40, height: 40)
+        }
+        .accessibilityLabel(label)
+    }
+
+    private func shareCurrent() async {
+        working = true
+        defer { working = false }
+        do { share = ShareItem(url: try await store.fileURL(for: current)) } catch { store.notice = error.localizedDescription }
+    }
+
+    private func save() async {
+        working = true
+        defer { working = false }
+        do {
+            let url = try await store.fileURL(for: current)
+            try await MediaSaver.saveToPhotos(url, isVideo: current.isVideo)
+            store.notice = current.isVideo ? "Video saved to Photos" : "Picture saved to Photos"
+        } catch {
+            store.notice = "Couldn't save: \(error.localizedDescription)"
+        }
+    }
+}
+
+enum MediaSaver {
+    static func saveToPhotos(_ url: URL, isVideo: Bool) async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            throw NSError(domain: "chriscord", code: 1, userInfo: [NSLocalizedDescriptionKey: "Chriscord isn't allowed to add to Photos (Settings → Chriscord → Photos)"])
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            if isVideo {
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            } else {
+                PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
+            }
+        }
+    }
+}
+
+struct ShareItem: Identifiable {
+    let url: URL
+    var id: String { url.path }
+}
+
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - Pages
+
+private struct ImagePage: View {
+    let attachment: Attachment
+    @Binding var zoomed: Bool
+    let onSingleTap: () -> Void
+    @Environment(ChatStore.self) private var store
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        ZStack {
+            if let image {
+                ZoomableImage(image: image, zoomed: $zoomed, onSingleTap: onSingleTap)
+            } else if failed {
+                Label("Couldn't load this picture", systemImage: "exclamationmark.triangle").foregroundStyle(.white.opacity(0.7))
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .task(id: attachment.id) {
+            do {
+                let url = try await store.fileURL(for: attachment)
+                // Big enough to zoom into, without decoding a huge photo at full size.
+                image = await Task.detached { Thumbnailer.downsample(url, maxPixel: 3000) }.value
+                failed = image == nil
+            } catch {
+                failed = true
+            }
+        }
+    }
+}
+
+private struct VideoPage: View {
+    let attachment: Attachment
+    let isCurrent: Bool
+    @Environment(ChatStore.self) private var store
+    @State private var player: AVPlayer?
+    @State private var error: String?
+
+    var body: some View {
+        ZStack {
+            if let player {
+                VideoPlayer(player: player)
+            } else if let error {
+                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.white.opacity(0.7)).padding()
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .task(id: attachment.id) {
+            do {
+                let url = try store.streamURL(for: attachment)
+                try? AVAudioSession.sharedInstance().setCategory(.playback) // sound even with the silent switch on
+                let p = AVPlayer(url: url)
+                player = p
+                if isCurrent { p.play() }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+        .onChange(of: isCurrent) { _, now in
+            if now { player?.play() } else { player?.pause() }
+        }
+        .onDisappear { player?.pause() }
+    }
+}
+
+/// Decodes a picture at the size it's shown rather than full size.
+enum Thumbnailer {
+    nonisolated static func downsample(_ url: URL, maxPixel: Int) -> UIImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
+// MARK: - Pinch / double-tap zoom
+
+/// UIScrollView does pinch-zoom, panning and bouncing best; SwiftUI hosts it.
+struct ZoomableImage: UIViewRepresentable {
+    let image: UIImage
+    @Binding var zoomed: Bool
+    let onSingleTap: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> ZoomScrollView {
+        let sv = ZoomScrollView()
+        let c = context.coordinator
+        sv.delegate = c
+        sv.minimumZoomScale = 1
+        sv.maximumZoomScale = 6
+        sv.showsHorizontalScrollIndicator = false
+        sv.showsVerticalScrollIndicator = false
+        sv.contentInsetAdjustmentBehavior = .never
+        sv.decelerationRate = .fast
+        sv.backgroundColor = .clear
+        let iv = UIImageView(image: image)
+        iv.contentMode = .scaleAspectFit
+        sv.addSubview(iv)
+        c.imageView = iv
+        sv.onLayout = { [weak sv, weak c] in if let sv { c?.fit(sv) } }
+
+        let double = UITapGestureRecognizer(target: c, action: #selector(Coordinator.doubleTap(_:)))
+        double.numberOfTapsRequired = 2
+        sv.addGestureRecognizer(double)
+        let single = UITapGestureRecognizer(target: c, action: #selector(Coordinator.singleTap))
+        single.require(toFail: double)
+        sv.addGestureRecognizer(single)
+        return sv
+    }
+
+    func updateUIView(_ sv: ZoomScrollView, context: Context) {
+        context.coordinator.parent = self
+        if context.coordinator.imageView?.image !== image {
+            context.coordinator.imageView?.image = image
+            sv.zoomScale = 1
+            context.coordinator.fit(sv)
+        }
+    }
+
+    final class ZoomScrollView: UIScrollView {
+        var onLayout: (() -> Void)?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            onLayout?()
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var parent: ZoomableImage
+        weak var imageView: UIImageView?
+        private var lastBounds = CGSize.zero
+
+        init(_ parent: ZoomableImage) { self.parent = parent }
+
+        /// At 1×, the picture is sized to fit and centred.
+        func fit(_ sv: UIScrollView) {
+            guard let iv = imageView, let img = iv.image, sv.bounds.width > 0 else { return }
+            if sv.zoomScale == 1, sv.bounds.size != lastBounds || iv.frame.width == 0 {
+                lastBounds = sv.bounds.size
+                let s = min(sv.bounds.width / img.size.width, sv.bounds.height / img.size.height)
+                iv.frame = CGRect(x: 0, y: 0, width: img.size.width * s, height: img.size.height * s)
+                sv.contentSize = iv.frame.size
+            }
+            center(sv)
+        }
+
+        private func center(_ sv: UIScrollView) {
+            let x = max(0, (sv.bounds.width - sv.contentSize.width) / 2)
+            let y = max(0, (sv.bounds.height - sv.contentSize.height) / 2)
+            sv.contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidZoom(_ sv: UIScrollView) {
+            center(sv)
+            let z = sv.zoomScale > 1.01
+            if z != parent.zoomed { parent.zoomed = z }
+        }
+
+        @objc func doubleTap(_ g: UITapGestureRecognizer) {
+            guard let sv = g.view as? UIScrollView, let iv = imageView else { return }
+            if sv.zoomScale > 1.01 {
+                sv.setZoomScale(1, animated: true)
+            } else {
+                let p = g.location(in: iv), scale: CGFloat = 2.5
+                let size = CGSize(width: sv.bounds.width / scale, height: sv.bounds.height / scale)
+                sv.zoom(to: CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width, height: size.height), animated: true)
+            }
+        }
+
+        @objc func singleTap() { parent.onSingleTap() }
+    }
+}
