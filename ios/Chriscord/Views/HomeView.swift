@@ -35,7 +35,6 @@ struct HomeView: View {
                             .ignoresSafeArea()
                             .allowsHitTesting(false)
                     }
-                    .shadow(color: .black.opacity(0.4 * shown), radius: 18)
                     .offset(x: x)
                     // Moved aside, the chat takes no touches: they go to the
                     // drawer. (An offset view can still be hit where it was

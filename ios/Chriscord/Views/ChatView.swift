@@ -105,10 +105,13 @@ struct ChatView: View {
                     } else if store.historyLoaded && store.reachedTop {
                         ChannelStart(name: board.name)
                     }
-                    ForEach(Array(store.messages.enumerated()), id: \.element.id) { index, message in
-                        MessageRow(message: message,
-                                   showHeader: showsHeader(at: index),
-                                   onReply: { replyingTo = message; composerFocused = true })
+                    // Worked out from one copy of the list: reading the store
+                    // by position from inside a row crashed when the list
+                    // changed under it (switching channels or servers).
+                    ForEach(Self.rows(store.messages)) { row in
+                        MessageRow(message: row.message,
+                                   showHeader: row.header,
+                                   onReply: { replyingTo = row.message; composerFocused = true })
                     }
                     if store.loadingNewer {
                         Spinner(size: 22).frame(maxWidth: .infinity).padding()
@@ -175,13 +178,27 @@ struct ChatView: View {
         }
     }
 
-    /// Discord-style grouping: a new header when the author changes or after a pause.
-    private func showsHeader(at index: Int) -> Bool {
-        guard index > 0 else { return true }
-        let m = store.messages[index], prev = store.messages[index - 1]
-        if m.kind == "join" || prev.kind == "join" { return true }
-        if m.reply != nil { return true }
-        return m.username != prev.username || m.date.timeIntervalSince(prev.date) > 7 * 60
+    /// Each message, and whether it starts a group (Discord-style: a new
+    /// header when the author changes or after a pause).
+    private struct Row: Identifiable {
+        let message: Message
+        let header: Bool
+        var id: String { message.id }
+    }
+
+    private static func rows(_ messages: [Message]) -> [Row] {
+        var out: [Row] = []
+        out.reserveCapacity(messages.count)
+        var prev: Message?
+        for m in messages {
+            var header = true
+            if let prev, m.kind != "join", prev.kind != "join", m.reply == nil {
+                header = m.username != prev.username || m.date.timeIntervalSince(prev.date) > 7 * 60
+            }
+            out.append(Row(message: m, header: header))
+            prev = m
+        }
+        return out
     }
 
     // MARK: Composer
