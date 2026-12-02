@@ -181,6 +181,12 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
+            // A tap anywhere in the messages puts the keyboard away (alongside
+            // whatever the tap does: a picture still opens, a name still
+            // shows their profile).
+            .simultaneousGesture(TapGesture().onEnded {
+                if composerFocused { composerFocused = false }
+            })
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting {
                     userScrolled = true
