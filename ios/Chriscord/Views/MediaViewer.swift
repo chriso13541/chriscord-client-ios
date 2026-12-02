@@ -59,8 +59,13 @@ struct MediaViewer: View {
             // can carry on (not in a call, which keeps its own audio session).
             guard items.contains(where: \.isVideo) else { return }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            // Off the main thread: deactivating waits for the audio
+            // hardware to stop (a video was just playing), which can take a
+            // moment — long enough to catch on the close animation.
             if !store.call.inCall {
-                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                }
             }
         }
     }
