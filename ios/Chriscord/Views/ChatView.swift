@@ -15,6 +15,9 @@ struct ChatView: View {
     /// their own as the list lays out (that chain-loaded the whole history
     /// and froze the app).
     @State private var userScrolled = false
+    /// The oldest message on screen: older ones load while there are still
+    /// plenty above it, not once you've hit the top.
+    @State private var topVisibleID: String?
     /// Keeps a jumped-to message centred while the rows around it settle.
     @State private var jumpTask: Task<Void, Never>?
     @State private var attaching = false
@@ -160,10 +163,15 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if store.loadingOlder {
-                        Spinner(size: 22).frame(maxWidth: .infinity).padding()
-                    } else if store.historyLoaded && store.reachedTop {
+                    if store.historyLoaded && store.reachedTop {
                         ChannelStart(name: board.name)
+                    } else if store.historyLoaded {
+                        // More above: placeholder messages, gently pulsing,
+                        // so the top never looks like the channel's start.
+                        // Usually the real ones are in before you get here.
+                        OlderPlaceholder(failed: store.olderFailed) {
+                            Task { await store.loadOlder() }
+                        }
                     }
                     // Worked out from one copy of the list: reading the store
                     // by position from inside a row crashed when the list
@@ -178,8 +186,26 @@ struct ChatView: View {
                     }
                 }
                 .padding(.bottom, 8)
+                .scrollTargetLayout()
             }
             .defaultScrollAnchor(.bottom)
+            // Which messages are on screen: loading older ones starts when
+            // the oldest showing is within 40 of the top of what's loaded
+            // (about a page ahead), so scrolling up doesn't hit a wall.
+            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
+                // Message ids (UUIDv7) sort oldest first, like the list.
+                topVisibleID = ids.min()
+                loadOlderIfNear()
+            }
+            // A page arrived: if you're still near the top (it was a short
+            // one, or you scrolled fast), keep going.
+            .onChange(of: store.loadingOlder) { _, loading in
+                if !loading { loadOlderIfNear() }
+            }
+            // The network's back after loading failed: try again.
+            .onChange(of: store.network.generation) { _, _ in
+                if store.olderFailed { Task { await store.loadOlder() } }
+            }
             .scrollDismissesKeyboard(.interactively)
             // A tap anywhere in the messages puts the keyboard away (alongside
             // whatever the tap does: a picture still opens, a name still
@@ -257,6 +283,16 @@ struct ChatView: View {
             }
             .animation(.spring(response: 0.35, dampingFraction: 0.85), value: store.viewingLive)
         }
+    }
+
+    /// Loads older messages if the oldest on screen is within 40 of the top
+    /// of what's loaded — only after you've scrolled yourself (never on
+    /// its own as the list lays out), and not while a try has just failed
+    /// (the placeholder's "Try again", or the network coming back, does that).
+    private func loadOlderIfNear() {
+        guard userScrolled, store.historyLoaded, !store.reachedTop, !store.loadingOlder, !store.olderFailed,
+              let id = topVisibleID, store.messages.prefix(40).contains(where: { $0.id == id }) else { return }
+        Task { await store.loadOlder() }
     }
 
     /// Each message, and whether it starts a group (Discord-style: a new
@@ -453,6 +489,51 @@ struct ChatView: View {
                 draft = text // didn't go: give it back rather than lose it
             }
         }
+    }
+}
+
+/// The top of the list while there's more above: a few placeholder
+/// messages, pulsing — or, if loading failed, a way to try again.
+private struct OlderPlaceholder: View {
+    let failed: Bool
+    let retry: () -> Void
+    @Environment(ChatStore.self) private var store
+    @State private var pulse = false
+
+    var body: some View {
+        let p = store.palette
+        VStack(alignment: .leading, spacing: 18) {
+            if failed {
+                VStack(spacing: 8) {
+                    Text(store.network.online ? "Couldn’t load older messages" : "Older messages will load when you’re back online")
+                        .font(.footnote)
+                        .foregroundStyle(p.textMuted)
+                        .multilineTextAlignment(.center)
+                    if store.network.online {
+                        Button("Try again", action: retry).buttonStyle(.chriscord(.ghost))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+            }
+            ForEach(0..<3, id: \.self) { i in
+                HStack(alignment: .top, spacing: 12) {
+                    Circle().fill(p.bgLight).frame(width: 40, height: 40)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Capsule().fill(p.bgLight).frame(width: [90, 120, 70][i], height: 11)
+                        Capsule().fill(p.bgMid).frame(width: [220, 160, 250][i], height: 10)
+                        if i != 1 { Capsule().fill(p.bgMid).frame(width: [140, 0, 190][i], height: 10) }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .opacity(failed ? 0.5 : (pulse ? 0.45 : 0.9))
+        .animation(failed ? .default : .easeInOut(duration: 0.85).repeatForever(autoreverses: true), value: pulse)
+        .onAppear { pulse = true }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(failed ? "Couldn’t load older messages" : "Loading older messages")
     }
 }
 

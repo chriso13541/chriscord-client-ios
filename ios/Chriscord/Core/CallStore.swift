@@ -207,7 +207,7 @@ final class CallStore {
     /// RNNoise on your microphone — on unless you turn it off, like the desktop.
     var noiseSuppression = UserDefaults.standard.object(forKey: "noiseSuppression") as? Bool ?? true
 
-    // Voice settings (Account → Voice & Video, and holding your own tile),
+    // Voice settings (Account → Settings → Voice & Video, and holding your own tile),
     // the desktop's defaults.
     /// Your microphone's volume (1 = 100%, up to 2).
     var inputGain = UserDefaults.standard.object(forKey: "inputGain") as? Double ?? 1

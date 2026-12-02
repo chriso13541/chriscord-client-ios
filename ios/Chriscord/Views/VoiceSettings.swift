@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Voice & Video settings (Account → Voice & Video), like the desktop's page.
+// Voice & Video settings (Account → Settings → Voice & Video), like the desktop's page.
 // The microphone half is also in the menu you get holding your own tile in
 // a call: the same settings, so changing one changes the other.
 
@@ -151,7 +151,7 @@ struct SensitivityMeter: View {
     }
 }
 
-/// Account → Voice & Video.
+/// Account → Settings → Voice & Video.
 struct VoiceSettingsPage: View {
     @Environment(ChatStore.self) private var store
 

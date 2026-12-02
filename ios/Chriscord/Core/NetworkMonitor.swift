@@ -36,6 +36,8 @@ final class NetworkMonitor {
     /// after there being none. Not called for path updates that change
     /// nothing that matters (main thread).
     @ObservationIgnored var onChange: ((Interface, _ cameBack: Bool) -> Void)?
+    /// The first reading, at launch (what loads by itself depends on it).
+    @ObservationIgnored var onReady: (() -> Void)?
 
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var signature = ""
@@ -67,7 +69,8 @@ final class NetworkMonitor {
         var interface: Interface
         var expensive: Bool
         var constrained: Bool
-        /// Changes when the interface in use, or the set available, does.
+        /// Changes when the interface in use, or the set available, or
+        /// whether it's metered or in Low Data Mode, does.
         var signature: String
 
         init(_ path: NWPath) {
@@ -86,7 +89,9 @@ final class NetworkMonitor {
             expensive = path.isExpensive
             constrained = path.isConstrained
             let names = path.availableInterfaces.map(\.name).sorted().joined(separator: ",")
-            signature = "\(online)|\(interface.rawValue)|\(names)"
+            // (Mobile data and Low Data Mode count too: they change what
+            // loads by itself — DataSettings.)
+            signature = "\(online)|\(interface.rawValue)|\(names)|\(expensive)|\(constrained)"
         }
     }
 
@@ -100,6 +105,7 @@ final class NetworkMonitor {
             // How things are at launch: nothing changed yet.
             online = s.online
             interface = s.interface
+            onReady?()
             return
         }
         // A switch often comes as a burst of updates (Wi-Fi gone, nothing,

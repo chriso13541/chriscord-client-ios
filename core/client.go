@@ -86,8 +86,10 @@ type Client struct {
 	wsSeen  atomic.Int64
 	probing atomic.Bool
 
-	// Encrypted chunks of attachments already fetched (chunkcache.go).
+	// Encrypted chunks of attachments already fetched (chunkcache.go), and
+	// channels' message history (historycache.go).
 	chunks chunkCache
+	hist   historyCache
 
 	// Calls (voice.go): the connection, its encryption (voice_crypto.go)
 	// and the signed member list that decides who gets our call keys
@@ -496,6 +498,7 @@ func (c *Client) attach(id *identity, prev, domain, token, username string, conn
 	c.domain, c.token, c.username, c.ws, c.current = domain, token, username, conn, ""
 	c.mu.Unlock()
 	c.e2.reset(domain + "|" + id.idHex) // the same server and account keeps its keys
+	c.hist.begin(domain, id)
 	if serverKeyOf(prev) != serverKeyOf(domain) {
 		c.callKeys.forget() // a different server: its calls are nothing to do with this one
 	}
@@ -627,10 +630,18 @@ func (c *Client) Rooms() (string, error) {
 
 // Subscribe opens a channel: the server answers with its latest 50 messages
 // (a "history" event) and then sends new ones live.
+//
+// If the channel's history is kept on the phone (historycache.go), its
+// newest page comes first as a "history" event with "cached": true, so
+// the channel shows at once; the server's follows and replaces it.
 func (c *Client) Subscribe(boardID string) error {
 	c.mu.Lock()
 	c.current = boardID
 	c.mu.Unlock()
+	if msgs, atStart, ok := c.hist.latest(boardID); ok {
+		c.emit("history", map[string]interface{}{"board_id": boardID, "messages": c.e2.openAll(msgs),
+			"cached": true, "at_start": atStart})
+	}
 	return c.writeJSON(map[string]string{"type": "subscribe", "board_id": boardID})
 }
 
@@ -825,16 +836,23 @@ func (c *Client) dispatch(raw []byte) {
 	}
 	switch m.Type {
 	case "history":
-		c.emit("history", map[string]interface{}{"board_id": m.BoardID, "messages": c.e2.openAll(m.Messages)})
+		// joined: it carries on from history kept on the phone, which is
+		// still good above it.
+		joined := c.hist.storeLatest(m.BoardID, m.Messages)
+		c.emit("history", map[string]interface{}{"board_id": m.BoardID, "messages": c.e2.openAll(m.Messages),
+			"joined": joined, "at_start": len(m.Messages) < historyPage})
 	case "message":
 		var w wireMessage
 		if json.Unmarshal(m.Data, &w) == nil {
+			c.hist.live(w)
 			c.emit("message", c.e2.open(w))
 		}
 	case "message_edit":
+		c.hist.edited(m.BoardID, m.ID, m.Content)
 		text, state := c.e2.openEdit(m.ID, m.BoardID, m.Content)
 		c.emit("edit", map[string]string{"id": m.ID, "board_id": m.BoardID, "content": text, "e2ee": state})
 	case "message_delete":
+		c.hist.deleted(m.BoardID, m.ID)
 		c.emit("delete", map[string]string{"id": m.ID, "board_id": m.BoardID})
 	case "typing":
 		c.emit("typing", map[string]interface{}{"username": m.Username, "typing": m.Typing})
@@ -851,8 +869,10 @@ func (c *Client) dispatch(raw []byte) {
 		c.e2.changed()
 		c.emit("roles", struct{}{})
 	case "message_reaction":
+		c.hist.reacted(m.BoardID, m.ID, m.Emoji, m.Username, m.On)
 		c.emit("reaction", map[string]interface{}{"id": m.ID, "board_id": m.BoardID, "emoji": m.Emoji, "username": m.Username, "on": m.On})
 	case "message_pin":
+		c.hist.pinned(m.BoardID, m.ID, m.Pinned)
 		c.emit("pin", map[string]interface{}{"id": m.ID, "board_id": m.BoardID, "pinned": m.Pinned})
 	case "server_updated":
 		c.emit("server_updated", struct{}{})
@@ -864,6 +884,12 @@ func (c *Client) dispatch(raw []byte) {
 		c.e2.changed()
 		c.emit("rooms", struct{}{})
 	case "history_changed":
+		// (Messages imported into it, say.) What's kept may have holes now.
+		if m.BoardID != "" {
+			c.hist.forget(m.BoardID)
+		} else {
+			c.hist.forgetAll() // every channel
+		}
 		c.resubscribe()
 	case "action_denied":
 		c.emit("denied", map[string]string{"message": m.Message})

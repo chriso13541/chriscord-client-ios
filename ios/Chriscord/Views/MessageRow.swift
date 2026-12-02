@@ -163,6 +163,9 @@ private struct MediaThumb: View {
     @Environment(ChatStore.self) private var store
     @State private var thumbnail: UIImage?
     @State private var failed = false
+    /// Not loaded by itself (mobile data, Settings → Storage & Data): a tap loads it.
+    @State private var held = false
+    @State private var allowed = false
 
     var body: some View {
         Group {
@@ -178,7 +181,13 @@ private struct MediaThumb: View {
                     .fill(store.palette.bgMid)
                     .frame(width: 220, height: 160)
                     .overlay {
-                        if failed { Icon("image", size: 28).foregroundStyle(store.palette.textMuted) } else { Spinner(size: 22) }
+                        if held {
+                            heldLabel
+                        } else if failed {
+                            Icon("image", size: 28).foregroundStyle(store.palette.textMuted)
+                        } else {
+                            Spinner(size: 22)
+                        }
                     }
             }
         }
@@ -186,17 +195,28 @@ private struct MediaThumb: View {
         .matchedTransitionSource(id: attachment.id ?? "", in: namespace) { src in
             src.clipShape(RoundedRectangle(cornerRadius: 10))
         }
-        .onTapGesture(perform: onTap)
-        // Again when the network comes back, if it hadn't loaded.
-        .task(id: "\(attachment.id ?? "")#\(thumbnail == nil ? store.network.generation : -1)") {
+        .onTapGesture {
+            // A picture held back on mobile data: the first tap loads it.
+            if held && !attachment.isVideo { allowed = true } else { onTap() }
+        }
+        // Again when the network comes back (if it hadn't loaded), or when
+        // it may load now (a tap, Wi-Fi).
+        .task(id: "\(attachment.id ?? "")#\(thumbnail == nil ? store.network.generation : -1)#\(allowed)#\(store.dataPolicy.pictures)\(store.dataPolicy.previews)") {
             guard thumbnail == nil else { return }
+            let policy = store.dataPolicy
             if attachment.isVideo {
-                // A frame from it, read through the streaming server.
+                // A frame from it, read through the streaming server — on
+                // mobile data only if previews load by themselves there
+                // (tapping still plays it).
+                guard policy.previews || store.isOnPhone(attachment) else { held = true; return }
+                held = false
                 let img = await VideoThumbs.shared.thumbnail(for: attachment, store: store)
                 withAnimation(.easeOut(duration: 0.2)) { thumbnail = img }
                 return
             }
             guard attachment.isImage else { return }
+            guard policy.pictures || allowed || store.isOnPhone(attachment) else { held = true; return }
+            held = false
             do {
                 let url = try await store.fileURL(for: attachment)
                 thumbnail = await Task.detached { Thumbnailer.downsample(url, maxPixel: 1200) }.value
@@ -205,6 +225,21 @@ private struct MediaThumb: View {
                 failed = true
             }
         }
+    }
+
+    /// A picture that's waiting for a tap: what it is and how big.
+    private var heldLabel: some View {
+        let p = store.palette
+        return VStack(spacing: 6) {
+            Icon("download", size: 26)
+            Text("Tap to load").font(.caption.weight(.semibold))
+            if let size = attachment.size, size > 0 {
+                Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).font(.caption2)
+            }
+        }
+        .foregroundStyle(p.textMuted)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Picture not loaded, to save data. Tap to load.")
     }
 
     /// The card's height: the video's own shape, within limits.

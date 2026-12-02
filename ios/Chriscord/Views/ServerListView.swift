@@ -163,7 +163,8 @@ final class ServerIconCache {
 
 /// Your account (tap your picture on the server list): who you are, your
 /// key, changing your picture, locking, or removing the account — and the
-/// app's settings (Voice & Video so far), each a page of its own.
+/// app's Settings, a page listing its sections (Voice & Video, Storage &
+/// Data), each a page of its own.
 struct AccountSheet: View {
     @Environment(ChatStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -173,7 +174,7 @@ struct AccountSheet: View {
     @State private var page: Page = .account
     @State private var detent: PresentationDetent = .medium
 
-    enum Page { case account, voice }
+    enum Page { case account, settings, voice, storage }
 
     var body: some View {
         let p = store.palette
@@ -182,10 +183,21 @@ struct AccountSheet: View {
             case .account:
                 SheetHeader(title: "Account") { dismiss() }
                 accountPage.transition(.move(edge: .leading).combined(with: .opacity))
+            case .settings:
+                settingsHeader("Settings", back: .account, label: "Back to Account")
+                settingsPage.transition(.move(edge: .trailing).combined(with: .opacity))
             case .voice:
-                settingsHeader("Voice & Video")
+                settingsHeader("Voice & Video", back: .settings, label: "Back to Settings")
                 ScrollView {
                     VoiceSettingsPage()
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 24)
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            case .storage:
+                settingsHeader("Storage & Data", back: .settings, label: "Back to Settings")
+                ScrollView {
+                    StorageSettingsPage()
                         .padding(.horizontal, 16)
                         .padding(.bottom, 24)
                 }
@@ -218,15 +230,15 @@ struct AccountSheet: View {
         if to != .account { detent = .large }
     }
 
-    /// A settings page's header: back to the account, its title, close.
-    private func settingsHeader(_ title: String) -> some View {
+    /// A settings page's header: back a page, its title, close.
+    private func settingsHeader(_ title: String, back: Page, label: String) -> some View {
         let p = store.palette
         return HStack(spacing: 8) {
-            Button { open(.account) } label: {
+            Button { open(back) } label: {
                 Icon("arrow_back", size: 22).foregroundStyle(p.textMuted).frame(width: 32, height: 32)
             }
             .buttonStyle(ChromePressStyle())
-            .accessibilityLabel("Back to Account")
+            .accessibilityLabel(label)
             Text(title).font(.headline).foregroundStyle(p.textStrong)
             Spacer()
             CircleButton(icon: "close", label: "Close", size: 32) { dismiss() }
@@ -255,7 +267,7 @@ struct AccountSheet: View {
                         .foregroundStyle(p.textMuted)
                         .padding(.top, 4)
                     VStack(spacing: 0) {
-                        row("Voice & Video", icon: "graphic_eq", chevron: true) { open(.voice) }
+                        row("Settings", icon: "settings", chevron: true) { open(.settings) }
                     }
                     .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -278,17 +290,51 @@ struct AccountSheet: View {
             }
     }
 
+    /// Settings: its sections, each a page.
+    private var settingsPage: some View {
+        let p = store.palette
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(spacing: 0) {
+                    row("Voice & Video", icon: "graphic_eq", chevron: true,
+                        detail: "Microphone, noise suppression, output volume") { open(.voice) }
+                    divider
+                    row("Storage & Data", icon: "database", chevron: true,
+                        detail: storageDetail) { open(.storage) }
+                }
+                .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+        .task { await store.refreshCacheUsage() }
+    }
+
+    /// Storage & Data's row: what's kept now.
+    private var storageDetail: String {
+        let total = store.data.historyBytes + store.data.mediaBytes
+        let used = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+        return "Kept history and media · \(used) used · what loads on mobile data"
+    }
+
     private var divider: some View {
         Rectangle().fill(store.palette.border).frame(height: 1).padding(.leading, 50)
     }
 
     private func row(_ title: String, icon: String, danger: Bool = false, chevron: Bool = false,
-                     action: @escaping () -> Void) -> some View {
+                     detail: String? = nil, action: @escaping () -> Void) -> some View {
         let red = Color.ccRed
         return Button(action: action) {
             HStack(spacing: 14) {
                 Icon(icon, size: 22).foregroundStyle(danger ? red : store.palette.accent).frame(width: 22)
-                Text(title).foregroundStyle(danger ? red : store.palette.text)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(danger ? red : store.palette.text)
+                    if let detail {
+                        Text(detail).font(.caption).foregroundStyle(store.palette.textMuted)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
                 Spacer()
                 if chevron { Icon("chevron_right", size: 18).foregroundStyle(store.palette.textMuted) }
             }

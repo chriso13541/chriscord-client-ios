@@ -216,6 +216,9 @@ struct TextFileCard: View {
     @State private var failed = false
     @State private var viewing = false
     @State private var share: ShareItem?
+    /// Not previewed by itself on mobile data (Settings → Storage & Data).
+    @State private var held = false
+    @State private var allowed = false
 
     private let shown = 9 // lines in the chat (the desktop's)
 
@@ -229,7 +232,9 @@ struct TextFileCard: View {
                 }
                 HeaderButton(icon: "download", label: "Save or share") { Task { await saveOrShare() } }
             }
-            if failed {
+            if held {
+                HeldPreview { allowed = true }
+            } else if failed {
                 Button { Task { await openFile() } } label: {
                     Text("Couldn’t show this as text. Tap to open it.")
                         .font(.footnote)
@@ -272,7 +277,7 @@ struct TextFileCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
         // Again when the network comes back, if it hadn't loaded.
-        .task(id: "\(attachment.id ?? "")#\(preview == nil ? store.network.generation : -1)") { await load() }
+        .task(id: "\(attachment.id ?? "")#\(preview == nil ? store.network.generation : -1)#\(allowed)#\(store.dataPolicy.previews)") { await load() }
         .fullScreenCover(isPresented: $viewing) {
             if let preview { TextViewer(attachment: attachment, preview: preview) }
         }
@@ -281,6 +286,8 @@ struct TextFileCard: View {
 
     private func load() async {
         guard preview == nil else { return }
+        guard store.dataPolicy.previews || allowed || store.isOnPhone(attachment) else { held = true; return }
+        held = false
         do {
             let pv = try await TextPreviews.shared.load(attachment, store: store)
             failed = false
@@ -445,6 +452,9 @@ struct PdfCard: View {
     @State private var failed = false
     @State private var viewing = false
     @State private var share: ShareItem?
+    /// Not previewed by itself on mobile data (Settings → Storage & Data).
+    @State private var held = false
+    @State private var allowed = false
 
     var body: some View {
         let p = store.palette
@@ -464,6 +474,8 @@ struct PdfCard: View {
                         .clipShape(RoundedRectangle(cornerRadius: 2))
                         .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
                         .padding(12)
+                } else if held {
+                    HeldPreview { allowed = true }
                 } else if failed {
                     Text("Couldn’t show this PDF. Tap to open it.")
                         .font(.footnote)
@@ -485,7 +497,7 @@ struct PdfCard: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                if url != nil { viewing = true } else if failed { Task { await openFile() } }
+                if url != nil { viewing = true } else if held { allowed = true } else if failed { Task { await openFile() } }
             }
         }
         .frame(maxWidth: 380, alignment: .leading)
@@ -493,8 +505,10 @@ struct PdfCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
         // Again when the network comes back, if it hadn't loaded.
-        .task(id: "\(attachment.id ?? "")#\(page == nil ? store.network.generation : -1)") {
+        .task(id: "\(attachment.id ?? "")#\(page == nil ? store.network.generation : -1)#\(allowed)#\(store.dataPolicy.previews)") {
             guard page == nil else { return }
+            guard store.dataPolicy.previews || allowed || store.isOnPhone(attachment) else { held = true; return }
+            held = false
             do {
                 let r = try await PdfThumbs.shared.load(attachment, store: store)
                 page = r.image
@@ -689,6 +703,29 @@ private struct ToggleIconButton: View {
         .buttonStyle(ChromePressStyle())
         .accessibilityLabel(label)
         .accessibilityValue(on ? "On" : "Off")
+    }
+}
+
+/// A file preview that's waiting for a tap (mobile data or Low Data Mode, Settings →
+/// Storage & Data).
+struct HeldPreview: View {
+    let load: () -> Void
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        Button(action: load) {
+            HStack(spacing: 8) {
+                Icon("download", size: 18)
+                Text("Preview not loaded, to save data. Tap to load it.")
+                    .font(.footnote)
+                    .multilineTextAlignment(.leading)
+            }
+            .foregroundStyle(store.palette.textMuted)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

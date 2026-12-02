@@ -129,9 +129,43 @@ struct Message: Codable, Identifiable, Hashable {
 struct HistoryEvent: Codable {
     var boardID: String
     var messages: [Message]
+    /// From the phone's kept history, shown while the server's is on its
+    /// way (core/historycache.go).
+    var cached: Bool?
+    /// The server's page carries on from the kept history already showing,
+    /// so the older messages above it can stay.
+    var joined: Bool?
+    /// Nothing before these: the channel's start.
+    var atStart: Bool?
     enum CodingKeys: String, CodingKey {
         case boardID = "board_id"
-        case messages
+        case messages, cached, joined
+        case atStart = "at_start"
+    }
+}
+
+/// A page of older messages (OlderPage).
+struct OlderPage: Codable {
+    var messages: [Message]
+    var atStart: Bool
+    var cached: Bool
+    enum CodingKeys: String, CodingKey {
+        case messages, cached
+        case atStart = "at_start"
+    }
+}
+
+/// A kept page checked with the server again: what's really there between
+/// its first message and `before` (core/historycache.go).
+struct HistoryRefresh: Codable {
+    var boardID: String
+    var before: String
+    var atStart: Bool
+    var messages: [Message]
+    enum CodingKeys: String, CodingKey {
+        case before, messages
+        case boardID = "board_id"
+        case atStart = "at_start"
     }
 }
 

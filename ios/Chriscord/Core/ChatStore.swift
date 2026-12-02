@@ -63,6 +63,12 @@ final class ChatStore {
     var historyLoaded = false
     var loadingOlder = false
     var reachedTop = false
+    /// The last try at loading older messages failed (the network): the
+    /// top of the list offers to try again, and it does when the network's back.
+    var olderFailed = false
+    /// What's showing came from the phone's kept history, and the server's
+    /// latest is still on its way.
+    @ObservationIgnored private var showingCached = false
     var typingUsers: Set<String> = []
 
     /// A short message shown as a banner (errors, "denied", …).
@@ -173,6 +179,11 @@ final class ChatStore {
     let call: CallStore
     /// The phone's network: Wi-Fi, mobile data or none, and when it changes.
     let network = NetworkMonitor()
+    /// Settings → Storage & Data: what's kept, and what loads on mobile data.
+    let data = DataSettings()
+    /// Where attachments' encrypted chunks and message history are kept.
+    @ObservationIgnored private let chunkDir: String
+    @ObservationIgnored private let historyDir: String
     /// Lost the server connection and getting it back (the banner).
     var reconnecting = false
     private let bridge = EventBridge()
@@ -186,6 +197,9 @@ final class ChatStore {
     @ObservationIgnored private var fileTasks: [String: Task<URL, Error>] = [:]
 
     init() {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        chunkDir = caches.appendingPathComponent("chunks", isDirectory: true).path
+        historyDir = caches.appendingPathComponent("history", isDirectory: true).path
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("chriscord", isDirectory: true)
         core = Core(c: ChriscordNewClient(dir.path)!)
@@ -195,10 +209,88 @@ final class ChatStore {
         call.chat = self
         // Attachments' chunks, still encrypted, kept once fetched: what's
         // been loaded opens again without the network (core/chunkcache.go).
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        core.c.setCacheDir(caches.appendingPathComponent("chunks", isDirectory: true).path, limitMB: 0)
+        // Message history the same way (core/historycache.go).
+        core.c.setCacheDir(chunkDir, limitMB: data.mediaLimitMB)
+        core.c.setHistoryCacheDir(historyDir)
         network.onChange = { [weak self] iface, cameBack in self?.networkChanged(iface, cameBack: cameBack) }
+        data.onChange = { [weak self] in self?.applyDataPolicy() }
+        network.onReady = { [weak self] in self?.applyDataPolicy() }
         network.start()
+        applyDataPolicy()
+    }
+
+    // MARK: - Storage & data
+
+    /// What to load by itself on the network the phone's on now.
+    var dataPolicy: DataSettings.Policy { data.policy(network) }
+
+    /// Tells the Go core how to keep history and attachments, from the
+    /// settings and the network (again whenever either changes).
+    func applyDataPolicy() {
+        let p = data.policy(network)
+        let core = self.core, keep = data.keepHistory, hl = data.historyLimitMB, ml = data.mediaLimitMB, chunks = chunkDir
+        Task.detached {
+            core.c.setHistoryPolicy(keep, limitMB: hl, prefetchPages: p.prefetchPages, revalidateSecs: p.revalidateSecs)
+            core.c.setCacheDir(chunks, limitMB: ml)
+        }
+    }
+
+    /// Whether all of an attachment's on the iPhone already (so showing it
+    /// costs no data).
+    func isOnPhone(_ att: Attachment) -> Bool {
+        guard let id = att.id, !id.isEmpty else { return false }
+        if FileManager.default.fileExists(atPath: cachedFileURL(for: att, id: id).path) { return true }
+        return core.c.attachmentCached(id)
+    }
+
+    /// How much space kept history and attachments take now.
+    func refreshCacheUsage() async {
+        let core = self.core
+        let filesDir = Self.filesDir
+        let (h, m) = await Task.detached { () -> (Int64, Int64) in
+            struct Usage: Decodable { var history: Int64; var media: Int64 }
+            let u = Usage.decode(core.c.cacheUsage()) ?? Usage(history: 0, media: 0)
+            return (u.history, u.media + Self.folderSize(filesDir))
+        }.value
+        data.historyBytes = h
+        data.mediaBytes = m
+    }
+
+    func clearHistoryCache() async {
+        let core = self.core
+        await Task.detached { core.c.clearHistoryCache() }.value
+        await refreshCacheUsage()
+    }
+
+    /// Kept attachments: the encrypted chunks, and the opened copies of
+    /// pictures and files (Caches/files).
+    func clearMediaCache() async {
+        let core = self.core, filesDir = Self.filesDir
+        await Task.detached {
+            core.c.clearAttachmentCache()
+            try? FileManager.default.removeItem(at: filesDir)
+        }.value
+        await refreshCacheUsage()
+    }
+
+    nonisolated private static var filesDir: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("files", isDirectory: true)
+    }
+
+    nonisolated private static func folderSize(_ url: URL) -> Int64 {
+        guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var n: Int64 = 0
+        for case let f as URL in e {
+            n += Int64((try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return n
+    }
+
+    private func cachedFileURL(for att: Attachment, id: String) -> URL {
+        Self.filesDir
+            .appendingPathComponent(ChatStore.safeName(id), isDirectory: true)
+            .appendingPathComponent(ChatStore.safeName(att.name.isEmpty ? "file" : att.name))
     }
 
     // MARK: - Account
@@ -984,6 +1076,8 @@ final class ChatStore {
         messages = []
         historyLoaded = false
         reachedTop = false
+        olderFailed = false
+        showingCached = false
         typingUsers = []
     }
 
@@ -999,6 +1093,8 @@ final class ChatStore {
         historyLoaded = false
         viewingLive = true
         reachedTop = false
+        olderFailed = false
+        showingCached = false
         typingUsers = []
         let core = self.core, id = board.id
         Task {
@@ -1010,22 +1106,28 @@ final class ChatStore {
         if currentBoard?.id == board.id { currentBoard = nil }
     }
 
+    /// The page before the oldest message showing: from the phone when it's
+    /// kept there (instant, no data), else from the server. Either way the
+    /// Go core fetches the next pages ahead in the background, so the next
+    /// call is usually instant too (core/historycache.go).
     func loadOlder() async {
         guard let board = currentBoard, let first = messages.first, !loadingOlder, !reachedTop else { return }
         loadingOlder = true
+        olderFailed = false
         defer { loadingOlder = false }
         let core = self.core
         let boardID = board.id, firstID = first.id
         do {
-            let json = try await background { try goCall { core.c.olderMessages(boardID, beforeID: firstID, error: $0) } }
-            let older = [Message].decode(json) ?? []
-            guard currentBoard?.id == boardID else { return }
-            if older.isEmpty { reachedTop = true; return }
+            let json = try await background { try goCall { core.c.olderPage(boardID, beforeID: firstID, error: $0) } }
+            guard currentBoard?.id == boardID, let page = OlderPage.decode(json) else { return }
             let known = Set(messages.map(\.id))
-            messages.insert(contentsOf: older.filter { !known.contains($0.id) }, at: 0)
-            if older.count < 50 { reachedTop = true }
+            let add = page.messages.filter { !known.contains($0.id) }
+            if !add.isEmpty { messages.insert(contentsOf: add, at: 0) }
+            if page.atStart { reachedTop = true }
         } catch {
-            notice = error.localizedDescription
+            guard currentBoard?.id == boardID else { return }
+            print("older messages: \(error.localizedDescription)")
+            olderFailed = true
         }
     }
 
@@ -1220,10 +1322,7 @@ final class ChatStore {
     /// the share sheet show it properly.
     func fileURL(for att: Attachment) async throws -> URL {
         guard let id = att.id, !id.isEmpty else { throw CocoaError(.fileNoSuchFile) }
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let folder = caches.appendingPathComponent("files", isDirectory: true)
-            .appendingPathComponent(ChatStore.safeName(id), isDirectory: true)
-        let dest = folder.appendingPathComponent(ChatStore.safeName(att.name.isEmpty ? "file" : att.name))
+        let dest = cachedFileURL(for: att, id: id)
         if FileManager.default.fileExists(atPath: dest.path) { return dest }
         if let t = fileTasks[id] { return try await t.value }
         let core = self.core, path = dest.path
@@ -1249,6 +1348,7 @@ final class ChatStore {
     /// In a call the app keeps running in the background (its sound keeps
     /// it awake, like any calling app), so the connection stays up.
     func enteredBackground() {
+        core.c.flushCaches() // kept history waiting to be written
         if wantConnected && !call.inCall { core.c.disconnect() }
     }
 
@@ -1265,6 +1365,7 @@ final class ChatStore {
     private func networkChanged(_ iface: NetworkMonitor.Interface, cameBack: Bool) {
         let core = self.core, name = iface.rawValue
         Task.detached { core.c.networkChanged(name) }
+        applyDataPolicy() // Wi-Fi, mobile data and Low Data Mode load differently
         guard iface != .none else { return }
         VideoThumbs.shared.networkCameBack()
         if wantConnected, let domain = connectedDomain, !core.c.isConnected(),
@@ -1331,16 +1432,53 @@ final class ChatStore {
         switch kind {
         case "history":
             guard let h = HistoryEvent.decode(payload), h.boardID == currentBoard?.id else { return }
+            if h.cached == true {
+                // Kept on the phone: show it now, while the server's is on
+                // its way — unless something's showing already.
+                guard !historyLoaded, pendingJump == nil, viewingLive else { return }
+                messages = h.messages
+                historyLoaded = true
+                showingCached = true
+                reachedTop = h.atStart ?? false
+                if scrollAfterHistory { scrollToLatest += 1 }
+                return
+            }
             if let target = pendingJump {
                 pendingJump = nil
                 Task { await self.jump(to: target, boardID: h.boardID) }
                 return
             }
             guard viewingLive else { return } // looking at older messages: keep them
-            messages = h.messages
+            if showingCached, h.joined == true, let first = h.messages.first {
+                // It carries on from the kept history showing: the older
+                // messages above it stay, and so does where you've scrolled.
+                messages = messages.filter { $0.id < first.id } + h.messages
+            } else {
+                messages = h.messages
+                reachedTop = h.atStart ?? (h.messages.count < 50)
+            }
+            showingCached = false
             historyLoaded = true
-            reachedTop = h.messages.count < 50
             if scrollAfterHistory { scrollAfterHistory = false; scrollToLatest += 1 }
+        case "history_refresh":
+            // A kept page checked with the server again: show what's
+            // really there (edits, deletions, reactions made meanwhile).
+            guard let r = HistoryRefresh.decode(payload), r.boardID == currentBoard?.id else { return }
+            let lo = r.atStart ? "" : (r.messages.first?.id ?? r.before)
+            let fresh = Dictionary(r.messages.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var changed = false
+            var out: [Message] = []
+            out.reserveCapacity(messages.count)
+            for m in messages {
+                guard m.id >= lo && m.id < r.before else { out.append(m); continue }
+                if let f = fresh[m.id] {
+                    if f != m { changed = true }
+                    out.append(f)
+                } else {
+                    changed = true // deleted meanwhile
+                }
+            }
+            if changed { withAnimation(.easeOut(duration: 0.2)) { messages = out } }
         case "message":
             guard let m = Message.decode(payload) else { return }
             // You, mentioned (or replied to) somewhere you aren't looking.

@@ -157,7 +157,8 @@ Works:
   - Server banners show above the channel list, and names take their role colour.
 - Adding a server by address + join key, or by invite link.
 - Your servers on the rail, plus the rooms and channels on each server.
-- Loading history, with "load older" when you scroll up.
+- Loading history as you scroll up, smoothly (see **Message history** below).
+- **Settings** (tap your picture on the server list → Settings): **Voice & Video**, and **Storage & Data** (see **Message history** and **Saving mobile data** below).
 - Live messages, edits, deletes and typing indicators.
 - Replies, and showing reactions.
 - Decrypting messages and checking signatures (forged or unreadable messages are flagged).
@@ -172,6 +173,34 @@ Deliberately **desktop-only for now**:
 - Proposing or approving member-list changes, and joining with a signed invite. The phone only reads the list.
 - Bot and plugin labels, custom emoji images, link previews, presence, notifications.
 - Uploading phone-side changes (like a new picture) to your chriscord.app vault. The servers get the new picture; the vault doesn't yet.
+
+## Message history
+
+Scrolling up used to wait until you hit the top, then make a round trip for the next 50 messages, with nothing on screen to say more was coming. Now:
+
+- **Older messages load early.** The chat watches which messages are on screen, and asks for the next page while the oldest one showing is still about 40 messages from the top of what's loaded. You've usually got it before you get there.
+- **The top shows that more is coming.** Until the channel's start is reached, the top of the list is a few pulsing placeholder messages instead of the "Welcome to #channel" header. If loading fails, it says so with **Try again**, and tries by itself when the network comes back.
+- **History is kept on the phone** (`core/historycache.go`, on unless you turn it off):
+  - Every page the server sends is kept: the latest one when you open a channel, older ones as you scroll, the stretch around a search result. Message text stays end-to-end encrypted, and each channel's file is also sealed (XChaCha20-Poly1305) with a key made from your account, so who wrote what and when isn't readable from the phone's storage either.
+  - Pages join into runs, stretches known to have nothing missing. A page is only answered from the phone when it's certain, and a gap (more new messages arrived while away than one page) is never papered over.
+  - **Opening a channel shows the kept messages at once**, then the server's latest replaces them. When the two overlap, the older kept messages above stay put, along with where you'd scrolled to.
+  - **Scrolling up reads kept pages from the phone** (instant, no data), and fetches the next pages ahead in the background: two on Wi-Fi, one on mobile data (if "Load older messages ahead" is on), none in Low Data Mode.
+  - **It stays current.** While connected, new messages, edits, deletions, reactions and pins are applied to what's kept. A new message only goes on the end if that channel's latest page came in on this connection, so nothing missed while offline is assumed away. Kept pages you scroll to are checked with the server again once they're older than 10 minutes on Wi-Fi or a day on mobile data (never in Low Data Mode), and anything that changed meanwhile updates on screen. If the server says a channel's history changed (an import), what's kept for it is dropped.
+  - Up to 6,000 messages per channel. A size limit applies overall (50 MB–500 MB, 100 MB by default), and the channels opened longest ago go first. It's in Caches, so iOS may also clear it.
+
+## Saving mobile data
+
+**Settings → Storage & Data** decides what loads by itself on mobile data. The phone tells Wi-Fi, mobile data and iOS's Low Data Mode apart (`Core/NetworkMonitor.swift`), and the rules are in `Core/DataSettings.swift`:
+
+| | Wi-Fi | Mobile data | Low Data Mode |
+|---|---|---|---|
+| Pictures | load | load (setting) | tap to load |
+| Video frames, text and PDF previews | load | tap to load (setting) | tap to load |
+| Older messages fetched ahead | 2 pages | 1 page (setting) | none |
+| Kept messages checked again after | 10 min | 1 day | never |
+
+- Anything already on the phone shows whatever the network. A picture waiting for a tap shows its size. Tapping a video always plays it.
+- The page shows which network you're on, how much kept history and kept media take, a size limit for each (media: 256 MB to 5 GB, 1 GB by default), and buttons to clear each. Turning off "Keep message history" clears it.
 
 ## On the move
 
@@ -230,7 +259,7 @@ CHRISCORD_TEST_SERVER=http://127.0.0.1:7070 CHRISCORD_TEST_KEY=<join key> \
   go test -tags integration -run Integration -v ./...
 ```
 
-`voice_test.go` checks the call encryption against values made by the desktop's own code (sealed frames, the call code, a wrapped key and a signed hello), and runs two apps through a whole key exchange, including someone the member list doesn't allow, who never gets a key. `voice_loopback_test.go` runs the phone's whole call path against a pretend server on this computer: offer, answer and ICE both ways, its sealed voice reaching the server, the other side's voice reaching Swift opened, and a renegotiation adding a third person without disturbing anyone already there. `roster_test.go` is the desktop's own tests for the signed member list. `stream_net_test.go` checks attachments over a bad network: a connection that keeps breaking off, one that goes quiet, a file the server says is gone, playing from the phone with the server unreachable, fetching only the chunks the phone doesn't have, and a network change cutting a retry's wait short.
+`voice_test.go` checks the call encryption against values made by the desktop's own code (sealed frames, the call code, a wrapped key and a signed hello), and runs two apps through a whole key exchange, including someone the member list doesn't allow, who never gets a key. `voice_loopback_test.go` runs the phone's whole call path against a pretend server on this computer: offer, answer and ICE both ways, its sealed voice reaching the server, the other side's voice reaching Swift opened, and a renegotiation adding a third person without disturbing anyone already there. `roster_test.go` is the desktop's own tests for the signed member list. `stream_net_test.go` checks attachments over a bad network: a connection that keeps breaking off, one that goes quiet, a file the server says is gone, playing from the phone with the server unreachable, fetching only the chunks the phone doesn't have, and a network change cutting a retry's wait short. `historycache_test.go` runs kept history against a pretend server that pages like the real one: scrolling up with pages fetched ahead, keeping it across a restart (and another account not being able to read it), joining the latest page onto what's kept and not joining across a gap, the server's answer winning over a stale page (a deletion, an edit), live updates, and turning it off.
 
 The integration test needs a server with at least one text channel. It covers:
 - A "desktop" account and a "phone" account joining.

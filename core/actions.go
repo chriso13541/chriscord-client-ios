@@ -174,6 +174,7 @@ func (c *Client) MessagesAround(boardID, messageID string) (string, error) {
 	if err := c.call("GET", "/api/boards/"+url.PathEscape(boardID)+"/messages/around/"+url.PathEscape(messageID), nil, &msgs); err != nil {
 		return "", err
 	}
+	c.hist.storeAround(boardID, msgs) // a stretch with nothing missing: kept (historycache.go)
 	b, _ := json.Marshal(c.e2.openAll(msgs))
 	return string(b), nil
 }

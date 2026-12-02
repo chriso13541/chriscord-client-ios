@@ -977,7 +977,7 @@ struct CallUserSheet: View {
                         VStack(alignment: .leading, spacing: 10) {
                             MicSettings(offerTest: false)
                             Rectangle().fill(p.border).frame(height: 1)
-                            FieldNote("Also in Account → Voice & Video. Your mute and deafen are along the bottom of the call.")
+                            FieldNote("Also in Account → Settings → Voice & Video. Your mute and deafen are along the bottom of the call.")
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
