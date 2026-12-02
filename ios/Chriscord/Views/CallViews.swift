@@ -23,7 +23,11 @@ struct VoiceChannelRow: View {
         let elsewhere = call.isOnOtherDevice(board.id)
         let p = store.palette
         VStack(alignment: .leading, spacing: 0) {
-            Button { call.open(board) } label: {
+            // Not a Button: a Button keeps hold of a sideways swipe, and
+            // its tap fired as you let go, opening the call screen.
+            SwipeFriendlyButton {
+                if !store.justSwipedDrawer { call.open(board) }
+            } label: { pressed in
                 HStack(spacing: 8) {
                     Icon("volume_up", size: 22).foregroundStyle(here ? Color.ccGreen : p.textMuted)
                     Text(board.name)
@@ -51,8 +55,9 @@ struct VoiceChannelRow: View {
                 .frame(height: 44)
                 .background(here ? p.bgLight : .clear, in: RoundedRectangle(cornerRadius: 10))
                 .contentShape(Rectangle())
+                .scaleEffect(pressed ? 0.97 : 1)
+                .animation(.easeOut(duration: 0.1), value: pressed)
             }
-            .buttonStyle(ChromePressStyle())
             .accessibilityLabel(here ? "\(board.name), open the call"
                                 : elsewhere ? "\(board.name), you're in it on another device. Move the call here"
                                 : "Join \(board.name)")
@@ -64,7 +69,7 @@ struct VoiceChannelRow: View {
                     ForEach(people + dropped, id: \.self) { user in
                         VoiceOccupantRow(user: user, boardID: board.id, dropped: dropped.contains(user))
                             .contentShape(Rectangle())
-                            .onTapGesture { call.open(board) }
+                            .onTapGesture { if !store.justSwipedDrawer { call.open(board) } }
                             .onLongPressGesture(minimumDuration: 0.4) { call.openMenu(for: user) }
                     }
                 }

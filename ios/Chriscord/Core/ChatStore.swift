@@ -94,6 +94,11 @@ final class ChatStore {
 
     /// The message the long-press menu is open for.
     var actionTarget: Message?
+    /// When the drawer was last swiped (started or let go). A tap that
+    /// lands as a swipe ends isn't a tap: letting go over the voice channel
+    /// you're in opened the call screen instead of going to the chat.
+    @ObservationIgnored var drawerSwipedAt = Date.distantPast
+    var justSwipedDrawer: Bool { Date().timeIntervalSince(drawerSwipedAt) < 0.35 }
     /// Asks that message's row to open its media viewer (from the menu).
     var openMediaRequest: String?
     /// Asks the server screen to open this channel (from a search result).

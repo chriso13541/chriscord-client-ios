@@ -43,9 +43,10 @@ struct HomeView: View {
             }
             .background(DrawerPan(isOpen: open, enabled: swipeable,
                                   avoid: { store.call.inCall && !store.call.presented ? store.call.tileFrame : .null },
-                                  onBegan: { hideKeyboard() },
+                                  onBegan: { store.drawerSwipedAt = Date(); hideKeyboard() },
                                   onChanged: { drag = $0 },
                                   onEnded: { moved, speed in
+                                      store.drawerSwipedAt = Date()
                                       let landing = (open ? openX : 0) + moved + speed * 0.25
                                       setOpen(landing > openX / 2)
                                   }))
@@ -87,6 +88,7 @@ struct HomeView: View {
                        onPick: pick,
                        onOptions: { options = $0 })
             ChannelPanel(onPick: { board in
+                             if store.justSwipedDrawer { return }
                              store.select(board)
                              setOpen(false)
                          },
