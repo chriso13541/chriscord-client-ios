@@ -226,6 +226,11 @@ struct CallScreen: View {
     var body: some View {
         let call = store.call
         let p = store.palette
+        // The whole screen, edge to edge, with the content kept inside
+        // the safe area by padding. (The background used to reach past the
+        // safe area by itself, but the rounded clip for swiping down cut it
+        // back to the safe area, so the chat showed through above and
+        // below — its message box under the controls.)
         GeometryReader { geo in
             VStack(spacing: 0) {
                 header
@@ -235,8 +240,10 @@ struct CallScreen: View {
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
             }
+            .padding(.top, geo.safeAreaInsets.top)
+            .padding(.bottom, geo.safeAreaInsets.bottom)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(p.bgDarkest.ignoresSafeArea())
+            .background(p.bgDarkest)
             .clipShape(RoundedRectangle(cornerRadius: drag > 0 ? 36 : 0, style: .continuous))
             .scaleEffect(1 - min(drag, 400) / 2400, anchor: .top)
             .offset(y: drag)
@@ -255,6 +262,7 @@ struct CallScreen: View {
                     }
             )
         }
+        .ignoresSafeArea()
         .sheet(isPresented: $showingEncryption) { CallEncryptionSheet() }
         .onChange(of: call.presented) { _, on in if on { drag = 0 } }
     }

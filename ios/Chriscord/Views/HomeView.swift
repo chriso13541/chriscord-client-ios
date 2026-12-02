@@ -24,11 +24,19 @@ struct HomeView: View {
             let x = min(max((open ? openX : 0) + drag, 0), openX)
             let shown = x / openX // 0 = chat, 1 = drawer
             ZStack(alignment: .leading) {
-                drawer
+                // Both layers are only redrawn when what they show changes,
+                // not for every frame of a swipe (the finger moving changes
+                // `drag`, which redraws this view; the chat with a long
+                // history loaded made the swipe stutter).
+                Steady(key: [store.activeBoard?.id ?? ""]) { drawer }
+                    .equatable()
                     .frame(width: openX)
                     .offset(x: (shown - 1) * 36) // drifts in a little behind the chat
                     .allowsHitTesting(shown > 0.98)
-                chat(drawerShowing: shown > 0.01)
+                Steady(key: [store.activeBoard?.id ?? "", shown > 0.01 ? "drawer" : "chat"]) {
+                    chat(drawerShowing: shown > 0.01)
+                }
+                    .equatable()
                     .frame(width: width)
                     .overlay {
                         Color.black.opacity(0.3 * shown)
@@ -142,6 +150,19 @@ struct HomeView: View {
     }
 }
 
+/// Shows content, redrawn by its parent only when key changes. What's
+/// inside still updates by itself from what it observes (the store);
+/// this only stops the parent redrawing it for reasons that don't concern
+/// it (a swipe's every frame).
+private struct Steady<Content: View>: View, Equatable {
+    let key: [String]
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+
+    static func == (a: Steady, b: Steady) -> Bool { a.key == b.key }
+}
+
 /// Behind the drawer when no channel's open.
 private struct NoChannelView: View {
     let openDrawer: () -> Void
@@ -216,6 +237,8 @@ struct DrawerPan: UIViewRepresentable {
         var config: DrawerPan?
         private let pan = UIPanGestureRecognizer()
         private weak var window: UIWindow?
+        /// Where the swipe started (to see what's under it).
+        private weak var touched: UIView?
 
         override init() {
             super.init()
@@ -242,6 +265,10 @@ struct DrawerPan: UIViewRepresentable {
             let moved = pan.translation(in: window).x
             switch pan.state {
             case .began:
+                // The drawer has the swipe: stop the list under the finger
+                // scrolling up and down along with it (a slightly diagonal
+                // swipe moved both).
+                stopScrolling(from: touched)
                 config.onBegan()
                 config.onChanged(moved)
             case .changed:
@@ -260,14 +287,52 @@ struct DrawerPan: UIViewRepresentable {
             // Moving the cursor in the message box.
             if let text = touch.view as? UITextView, text.isFirstResponder { return false }
             let at = touch.location(in: window)
+            touched = touch.view
             return !config.avoid().insetBy(dx: -6, dy: -6).contains(at)
         }
 
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
             guard let config, config.enabled, let pan = g as? UIPanGestureRecognizer else { return false }
             let v = pan.velocity(in: window)
-            guard abs(v.x) > abs(v.y) * 1.3 else { return false } // up and down is scrolling
-            return config.isOpen ? v.x < 0 : v.x > 0
+            let t = pan.translation(in: window)
+            // Clearly sideways: by speed, and by how far it's gone so far
+            // (the speed alone is jumpy at the very start of a touch).
+            guard abs(v.x) > abs(v.y) * 1.3, abs(t.x) >= abs(t.y) else { return false } // up and down is scrolling
+            guard config.isOpen ? v.x < 0 : v.x > 0 else { return false }
+            // Something under the finger that scrolls sideways itself (a
+            // code preview, a row of attachments, a row of emoji) gets the
+            // swipe while it can still move that way; at its end, the drawer does.
+            return !sidewaysScroller(under: touched, movingRight: v.x > 0)
+        }
+
+        /// Whether a sideways-scrolling view under the touch can still scroll
+        /// the way the finger's going.
+        private func sidewaysScroller(under view: UIView?, movingRight: Bool) -> Bool {
+            var v = view
+            while let current = v, current !== window {
+                if let s = current as? UIScrollView, s.isScrollEnabled {
+                    let inset = s.adjustedContentInset
+                    let minX = -inset.left, maxX = s.contentSize.width - s.bounds.width + inset.right
+                    if maxX > minX + 1 {
+                        // Finger moving right shows what's to the left.
+                        if movingRight ? s.contentOffset.x > minX + 1 : s.contentOffset.x < maxX - 1 { return true }
+                    }
+                }
+                v = current.superview
+            }
+            return false
+        }
+
+        /// Cancels the scrolling of every scroll view under the touch.
+        private func stopScrolling(from view: UIView?) {
+            var v = view
+            while let current = v, current !== window {
+                if let s = current as? UIScrollView, s.panGestureRecognizer.isEnabled {
+                    s.panGestureRecognizer.isEnabled = false
+                    s.panGestureRecognizer.isEnabled = true
+                }
+                v = current.superview
+            }
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer,

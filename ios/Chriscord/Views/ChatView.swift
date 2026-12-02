@@ -20,8 +20,8 @@ struct ChatView: View {
     /// constantly while scrolling, and redrawing the chat for each change
     /// made scrolling stick.
     @State private var visible = VisibleTop()
-    /// Scrolled well up from the newest messages (Jump to present shows),
-    /// and how many new ones have come in below meanwhile.
+    /// Scrolled more than 70 messages up from the newest (Jump to present
+    /// shows), and how many new ones have come in below meanwhile.
     @State private var farFromBottom = false
     @State private var newBelow = 0
     /// Keeps a jumped-to message centred while the rows around it settle.
@@ -200,6 +200,15 @@ struct ChatView: View {
             // (about a page ahead), so scrolling up doesn't hit a wall.
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
                 // Message ids (UUIDv7) sort oldest first, like the list.
+                // More than 70 messages below the newest one on screen:
+                // Jump to present shows. (Only set when it flips.)
+                if let bottom = ids.max() {
+                    let far = !store.messages.suffix(71).contains(where: { $0.id == bottom })
+                    if far != farFromBottom {
+                        farFromBottom = far
+                        if !far { newBelow = 0 }
+                    }
+                }
                 let top = ids.min()
                 guard top != visible.id else { return }
                 visible.id = top
@@ -244,15 +253,6 @@ struct ChatView: View {
             } action: { _, nearBottom in
                 guard nearBottom, userScrolled, !store.viewingLive else { return }
                 Task { await store.loadNewer() }
-            }
-            // More than a couple of screens up from the newest: offer to
-            // jump back down (only flips when it crosses, so it's cheap).
-            .onScrollGeometryChange(for: Bool.self) { geo in
-                let below = geo.contentSize.height - (geo.contentOffset.y + geo.containerSize.height)
-                return below > max(1200, geo.containerSize.height * 2)
-            } action: { _, far in
-                farFromBottom = far
-                if !far { newBelow = 0 }
             }
             // New messages arriving while you're scrolled up: counted on the button.
             .onChange(of: store.messages.last?.id) { old, new in
