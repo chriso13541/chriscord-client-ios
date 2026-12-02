@@ -98,6 +98,10 @@ final class ChatStore {
     /// lands as a swipe ends isn't a tap: letting go over the voice channel
     /// you're in opened the call screen instead of going to the chat.
     @ObservationIgnored var drawerSwipedAt = Date.distantPast
+    /// The drawer (servers and channels) is out, or being swiped out. The
+    /// floating call tile only shows over the chat: in the drawer, the
+    /// call's in its voice channel's row.
+    var drawerShowing = false
     var justSwipedDrawer: Bool { Date().timeIntervalSince(drawerSwipedAt) < 0.35 }
     /// Asks that message's row to open its media viewer (from the menu).
     var openMediaRequest: String?

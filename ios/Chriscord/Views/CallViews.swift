@@ -163,7 +163,9 @@ struct CallOverlay: View {
     var body: some View {
         let call = store.call
         ZStack {
-            if call.inCall && !call.presented {
+            // Only over the chat: in the drawer, tap the call's voice channel
+            // (or the people in it) for the call screen.
+            if call.inCall && !call.presented && !store.drawerShowing {
                 FloatingCallTile()
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
@@ -175,6 +177,7 @@ struct CallOverlay: View {
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.presented)
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.inCall)
+        .animation(.easeOut(duration: 0.2), value: store.drawerShowing)
         // Watching someone's screen share: full screen (StreamViewer.swift).
         // Shrinking it keeps watching; the stream's tile in the call shows
         // the picture, and the red button there stops watching.

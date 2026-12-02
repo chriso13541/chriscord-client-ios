@@ -41,6 +41,9 @@ struct HomeView: View {
                     // laid out, which covered the whole drawer.)
                     .allowsHitTesting(shown < 0.02)
             }
+            .onChange(of: shown > 0.01, initial: true) { _, now in
+                if store.drawerShowing != now { store.drawerShowing = now }
+            }
             .background(DrawerPan(isOpen: open, enabled: swipeable,
                                   avoid: { store.call.inCall && !store.call.presented ? store.call.tileFrame : .null },
                                   onBegan: { store.drawerSwipedAt = Date(); hideKeyboard() },
@@ -191,6 +194,9 @@ struct DrawerPan: UIViewRepresentable {
 
     func updateUIView(_ v: Anchor, context: Context) {
         context.coordinator.config = self
+        // Turned off mid-swipe (the call screen came up): let go of it, so
+        // it ends and the drawer settles, rather than being left half done.
+        if !enabled { context.coordinator.cancel() }
     }
 
     static func dismantleUIView(_ v: Anchor, coordinator: Coordinator) {
@@ -216,6 +222,12 @@ struct DrawerPan: UIViewRepresentable {
             pan.addTarget(self, action: #selector(moved(_:)))
             pan.delegate = self
             pan.maximumNumberOfTouches = 1
+        }
+
+        func cancel() {
+            guard pan.state == .began || pan.state == .changed else { return }
+            pan.isEnabled = false
+            pan.isEnabled = true
         }
 
         func attach(to w: UIWindow?) {
