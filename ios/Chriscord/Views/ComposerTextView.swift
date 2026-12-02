@@ -15,6 +15,10 @@ struct ComposerTextView: UIViewRepresentable {
     var placeholderColor: Color
     var tint: Color
     var maxLines = 6
+    /// False while the drawer's out: the box can't take the keyboard then.
+    /// (iOS gave focus back to it as the channel list finished sliding in,
+    /// bringing the keyboard back up after the swipe had put it away.)
+    var canFocus = true
     var onPasteImages: ([PastedImage]) -> Void
 
     func makeUIView(context: Context) -> PasteTextView {
@@ -48,6 +52,10 @@ struct ComposerTextView: UIViewRepresentable {
         v.placeholderLabel.textColor = UIColor(placeholderColor)
         v.placeholderLabel.isHidden = !text.isEmpty
         v.onPasteImages = onPasteImages
+        v.canFocus = canFocus
+        if !canFocus, v.isFirstResponder {
+            DispatchQueue.main.async { v.resignFirstResponder() }
+        }
         // Focus asked for from outside (replying, say), and dropped. Only
         // when it changes: acting on the value itself grabbed the keyboard
         // back whenever an update landed before the binding caught up
@@ -95,6 +103,9 @@ struct ComposerTextView: UIViewRepresentable {
     final class PasteTextView: UITextView {
         var onPasteImages: (([PastedImage]) -> Void)?
         let placeholderLabel = UILabel()
+        var canFocus = true
+
+        override var canBecomeFirstResponder: Bool { canFocus && super.canBecomeFirstResponder }
 
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
             if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }

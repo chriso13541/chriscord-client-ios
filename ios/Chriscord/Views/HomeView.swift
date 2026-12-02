@@ -41,13 +41,14 @@ struct HomeView: View {
                     // laid out, which covered the whole drawer.)
                     .allowsHitTesting(shown < 0.02)
             }
-            .gesture(DrawerPan(isOpen: open, enabled: store.activeBoard != nil && !store.call.presented,
-                               onBegan: { hideKeyboard() },
-                               onChanged: { drag = $0 },
-                               onEnded: { moved, speed in
-                                   let landing = (open ? openX : 0) + moved + speed * 0.25
-                                   setOpen(landing > openX / 2)
-                               }))
+            .background(DrawerPan(isOpen: open, enabled: swipeable,
+                                  avoid: { store.call.inCall && !store.call.presented ? store.call.tileFrame : .null },
+                                  onBegan: { hideKeyboard() },
+                                  onChanged: { drag = $0 },
+                                  onEnded: { moved, speed in
+                                      let landing = (open ? openX : 0) + moved + speed * 0.25
+                                      setOpen(landing > openX / 2)
+                                  }))
         }
         .background(store.palette.bgDarkest.ignoresSafeArea())
         // The call screen, or the little tile when it's shrunk (CallViews.swift).
@@ -105,6 +106,14 @@ struct HomeView: View {
 
     // MARK: Moving
 
+    /// Not with the call screen, a message's actions or the microphone
+    /// question up over everything.
+    private var swipeable: Bool {
+        let call = store.call
+        return store.activeBoard != nil && !call.presented && store.actionTarget == nil
+            && !call.micExplain && !call.micDenied
+    }
+
     private func setOpen(_ value: Bool) {
         if value { hideKeyboard() }
         withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
@@ -152,53 +161,99 @@ private struct NoChannelView: View {
     }
 }
 
-/// The drawer's swipe: a UIKit pan, so it only starts on a sideways swipe
-/// (right to open, left to close) and leaves scrolling up and down alone.
-struct DrawerPan: UIGestureRecognizerRepresentable {
+/// The drawer's swipe: a UIKit pan on the window itself, so it only starts
+/// on a sideways swipe (right to open, left to close) and leaves scrolling
+/// up and down alone. On the window rather than handed to SwiftUI as a
+/// gesture: there it had to wait its turn behind the buttons and gestures
+/// it was swiped across, and once a call had been joined it lost to them
+/// altogether, so swiping back to the chat stopped working.
+struct DrawerPan: UIViewRepresentable {
     var isOpen: Bool
     var enabled: Bool
+    /// Where a swipe can't start (the floating call tile, which drags), in
+    /// the window's coordinates.
+    var avoid: () -> CGRect
     var onBegan: () -> Void
     var onChanged: (CGFloat) -> Void
     var onEnded: (_ moved: CGFloat, _ speed: CGFloat) -> Void
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let pan = UIPanGestureRecognizer()
-        pan.delegate = context.coordinator
-        pan.maximumNumberOfTouches = 1
-        return pan
+    func makeUIView(context: Context) -> Anchor {
+        let v = Anchor()
+        v.isUserInteractionEnabled = false
+        v.coordinator = context.coordinator
+        context.coordinator.config = self
+        return v
     }
 
-    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
-        context.coordinator.isOpen = isOpen
-        context.coordinator.enabled = enabled
+    func updateUIView(_ v: Anchor, context: Context) {
+        context.coordinator.config = self
     }
 
-    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
-        let moved = pan.translation(in: pan.view).x
-        switch pan.state {
-        case .began:
-            onBegan()
-            onChanged(moved)
-        case .changed:
-            onChanged(moved)
-        case .ended, .cancelled, .failed:
-            onEnded(moved, pan.velocity(in: pan.view).x)
-        default:
-            break
+    static func dismantleUIView(_ v: Anchor, coordinator: Coordinator) {
+        coordinator.attach(to: nil)
+    }
+
+    /// Takes no space and no touches: it's only here to find the window.
+    final class Anchor: UIView {
+        weak var coordinator: Coordinator?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            coordinator?.attach(to: window)
         }
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var isOpen = true
-        var enabled = true
+        var config: DrawerPan?
+        private let pan = UIPanGestureRecognizer()
+        private weak var window: UIWindow?
+
+        override init() {
+            super.init()
+            pan.addTarget(self, action: #selector(moved(_:)))
+            pan.delegate = self
+            pan.maximumNumberOfTouches = 1
+        }
+
+        func attach(to w: UIWindow?) {
+            guard w !== window else { return }
+            window?.removeGestureRecognizer(pan)
+            window = w
+            w?.addGestureRecognizer(pan)
+        }
+
+        @objc private func moved(_ pan: UIPanGestureRecognizer) {
+            guard let config else { return }
+            let moved = pan.translation(in: window).x
+            switch pan.state {
+            case .began:
+                config.onBegan()
+                config.onChanged(moved)
+            case .changed:
+                config.onChanged(moved)
+            case .ended, .cancelled, .failed:
+                config.onEnded(moved, pan.velocity(in: window).x)
+            default:
+                break
+            }
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let config, config.enabled, let window else { return false }
+            // A sheet or full-screen page (search, a picture, a stream) is up.
+            if window.rootViewController?.presentedViewController != nil { return false }
+            // Moving the cursor in the message box.
+            if let text = touch.view as? UITextView, text.isFirstResponder { return false }
+            let at = touch.location(in: window)
+            return !config.avoid().insetBy(dx: -6, dy: -6).contains(at)
+        }
 
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard enabled, let pan = g as? UIPanGestureRecognizer else { return false }
-            let v = pan.velocity(in: pan.view)
+            guard let config, config.enabled, let pan = g as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: window)
             guard abs(v.x) > abs(v.y) * 1.3 else { return false } // up and down is scrolling
-            return isOpen ? v.x < 0 : v.x > 0
+            return config.isOpen ? v.x < 0 : v.x > 0
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer,

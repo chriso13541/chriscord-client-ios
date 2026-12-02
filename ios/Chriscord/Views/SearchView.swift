@@ -175,7 +175,11 @@ struct SearchView: View {
             Rectangle().fill(p.border).frame(height: 1)
             // Above the results, pushing them down, never over them.
             if focused && !suggestions.isEmpty { suggestionList }
+            // Can shrink to nothing, so the suggestions can reach right down
+            // to the keyboard when there are lots of them.
             results
+                .frame(minHeight: 0, maxHeight: .infinity)
+                .clipped()
         }
         .animation(.easeOut(duration: 0.18), value: focused && !suggestions.isEmpty)
         .background(ThemeBackground(kind: .panel))

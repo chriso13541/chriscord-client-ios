@@ -294,7 +294,7 @@ struct ChatView: View {
                 ComposerTextView(text: $draft, focused: $composerFocused,
                                  placeholder: "Message #\(board.name)",
                                  textColor: store.palette.text, placeholderColor: store.palette.textMuted,
-                                 tint: store.palette.accent) { store.attach(pasted: $0) }
+                                 tint: store.palette.accent, canFocus: !drawerShowing) { store.attach(pasted: $0) }
                     .padding(.leading, 14)
                     .padding(.trailing, 40)
                     .padding(.vertical, 9)

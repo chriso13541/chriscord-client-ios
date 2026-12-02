@@ -222,6 +222,9 @@ final class CallStore {
     var profileUser: String?
     /// Where the little tile sits (its centre), once it's been dragged.
     var tileCenter: CGPoint?
+    /// Where the floating tile is on the screen (the drawer's swipe stays
+    /// off it). Not observed: it changes as the tile's dragged.
+    @ObservationIgnored var tileFrame: CGRect = .null
 
     // Asking for the microphone.
     var micExplain = false
@@ -620,7 +623,7 @@ final class CallStore {
         guard inCall else { return }
         reconnectTask?.cancel()
         if sound { engine.play("leave") }
-        engine.stop(after: sound ? 0.9 : 0)
+        engine.stop(after: sound ? 1.2 : 0) // the leave sound is just under a second
         boardID = nil
         connection = ""
         speaking = []

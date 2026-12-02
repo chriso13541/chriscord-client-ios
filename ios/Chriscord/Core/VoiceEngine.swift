@@ -44,8 +44,10 @@ final class VoiceEngine: @unchecked Sendable {
 
     private let engine = AVAudioEngine()
     private var source: AVAudioSourceNode?
-    private let sfxPlayer = AVAudioPlayerNode()
-    private var sfx: [String: AVAudioPCMBuffer] = [:]
+    /// The sound pack, already at 48 kHz mono: mixed in with the voices
+    /// (see mix) rather than through a player node of their own, which
+    /// resampled them on the fly and lost or stuttered the first one.
+    private var sfx: [String: [Float]] = [:]
     private var running = false
     private var built = false
     /// Bumped by start and stop: a delayed stop that's been overtaken
@@ -60,6 +62,14 @@ final class VoiceEngine: @unchecked Sendable {
     private var _deafened = false
     private var _noiseSuppression = true
     private var volumes: [String: Float] = [:]
+    /// Sounds playing, and how far into each.
+    private var playing: [(samples: [Float], at: Int)] = []
+    /// Output since the engine (re)started. Sounds wait for the first
+    /// moments to pass: the phone's voice processing is still settling
+    /// then, and a sound started in it came out broken up and late (the
+    /// first join of a launch, mostly).
+    private var rendered = 0
+    private static let warmUp = Int(sampleRate * 0.25)
 
     // Microphone state, only touched on the tap thread.
     private var converter: AVAudioConverter?
@@ -85,12 +95,32 @@ final class VoiceEngine: @unchecked Sendable {
         if err != OPUS_OK { encoder = nil }
         for name in ["join", "leave", "mute", "unmute", "deafen", "undeafen"] {
             if let url = Bundle.main.url(forResource: name, withExtension: "wav"),
-               let file = try? AVAudioFile(forReading: url),
-               let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
-               (try? file.read(into: buf)) != nil {
-                sfx[name] = buf
+               let samples = Self.load(url) {
+                sfx[name] = samples
             }
         }
+        playing.reserveCapacity(8)
+    }
+
+    /// A sound file as 48 kHz mono samples.
+    private static func load(_ url: URL) -> [Float]? {
+        guard let file = try? AVAudioFile(forReading: url),
+              let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: buf)) != nil,
+              let converter = AVAudioConverter(from: buf.format, to: mono48k) else { return nil }
+        converter.downmix = true
+        let cap = AVAudioFrameCount(Double(buf.frameLength) * sampleRate / buf.format.sampleRate + 64)
+        guard let out = AVAudioPCMBuffer(pcmFormat: mono48k, frameCapacity: cap) else { return nil }
+        var fed = false
+        var err: NSError?
+        _ = converter.convert(to: out, error: &err) { _, status in
+            if fed { status.pointee = .endOfStream; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buf
+        }
+        guard err == nil, let ch = out.floatChannelData?[0], out.frameLength > 0 else { return nil }
+        return Array(UnsafeBufferPointer(start: ch, count: Int(out.frameLength)))
     }
 
     deinit {
@@ -171,7 +201,7 @@ final class VoiceEngine: @unchecked Sendable {
             teardown()
             built = false
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            lock.locked { remotes = [:] }
+            lock.locked { remotes = [:]; playing.removeAll(keepingCapacity: true) }
         }
         if after > 0 {
             queue.asyncAfter(deadline: .now() + after, execute: finish)
@@ -200,11 +230,7 @@ final class VoiceEngine: @unchecked Sendable {
         source = src
         engine.attach(src)
         engine.connect(src, to: engine.mainMixerNode, format: Self.stereo48k)
-        engine.attach(sfxPlayer)
-        let sounds = sfx.values.first?.format
-        if let sounds {
-            engine.connect(sfxPlayer, to: engine.mainMixerNode, format: sounds)
-        }
+        lock.locked { rendered = 0 }
 
         let inFormat = input.outputFormat(forBus: 0)
         guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else {
@@ -220,7 +246,6 @@ final class VoiceEngine: @unchecked Sendable {
         }
         engine.prepare()
         try engine.start()
-        if sounds != nil { sfxPlayer.play() }
     }
 
     private func teardown() {
@@ -228,7 +253,6 @@ final class VoiceEngine: @unchecked Sendable {
         engine.stop()
         if let source { engine.detach(source) }
         source = nil
-        if engine.attachedNodes.contains(sfxPlayer) { engine.detach(sfxPlayer) }
         converter = nil
         // A fresh one next call: RNNoise learns the room's noise as it
         // listens, and the next call may be somewhere else.
@@ -278,9 +302,8 @@ final class VoiceEngine: @unchecked Sendable {
     /// undeafen), mixed into the call.
     func play(_ name: String) {
         queue.async { [self] in
-            guard running, let buf = sfx[name], engine.isRunning, sfxPlayer.engine != nil else { return }
-            if !sfxPlayer.isPlaying { sfxPlayer.play() }
-            sfxPlayer.scheduleBuffer(buf, at: nil, options: [])
+            guard running, let samples = sfx[name] else { return }
+            lock.locked { playing.append((samples: samples, at: 0)) }
         }
     }
 
@@ -376,6 +399,27 @@ final class VoiceEngine: @unchecked Sendable {
             // Deafened: voices go quiet, streams you're watching don't.
             let vol = (deaf && r.channels == 1) ? 0 : (volumes[key] ?? 1)
             if r.read(left: left, right: right, count: n, volume: vol) { any = true }
+        }
+        // The sounds (join, mute…), once the engine's past its first moments.
+        rendered += n
+        if !playing.isEmpty, rendered >= Self.warmUp {
+            for k in playing.indices {
+                let s = playing[k].samples
+                let start = playing[k].at
+                let m = min(n, s.count - start)
+                if m > 0 {
+                    s.withUnsafeBufferPointer { b in
+                        for i in 0..<m {
+                            let v = b[start + i] * 0.8
+                            left[i] += v
+                            right[i] += v
+                        }
+                    }
+                    any = true
+                }
+                playing[k].at = start + max(m, 0)
+            }
+            playing.removeAll { $0.at >= $0.samples.count }
         }
         if any {
             for i in 0..<n {

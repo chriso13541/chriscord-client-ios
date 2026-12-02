@@ -720,6 +720,8 @@ struct FloatingCallTile: View {
             )
             .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
             .scaleEffect(dragging == .zero ? 1 : 1.05)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { call.tileFrame = $0 }
+            .onDisappear { call.tileFrame = .null }
             .position(x: center.x + dragging.width, y: center.y + dragging.height)
             .animation(.easeOut(duration: 0.15), value: talking)
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: user)
