@@ -77,6 +77,13 @@ final class VoiceEngine: @unchecked Sendable {
     private var pending: [Float] = []
     private let gate = SpeakingGate()
     private var pcm = [Int16](repeating: 0, count: VoiceEngine.frame)
+    /// The frame before this one, sent a frame late: when you start talking
+    /// the frame just before goes too, so the start of a word isn't cut off.
+    private var held = [Float](repeating: 0, count: VoiceEngine.frame)
+    private var heldOpen = false
+    /// The volume being sent (0 closed, 1 open), eased across each frame so
+    /// the mic opening and closing doesn't click.
+    private var sendGain: Float = 0
     private var packet = [UInt8](repeating: 0, count: 1500)
     private var denoiser: OpaquePointer?   // RNNoise's state, made on first use
     private var nsIn = [Float](repeating: 0, count: 480)
@@ -241,6 +248,7 @@ final class VoiceEngine: @unchecked Sendable {
         converter?.downmix = true
         pending.removeAll(keepingCapacity: true)
         gate.reset()
+        clearHeld()
         input.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { [unowned self] buf, _ in
             self.captured(buf)
         }
@@ -466,48 +474,72 @@ final class VoiceEngine: @unchecked Sendable {
         }
     }
 
+    private func clearHeld() {
+        for i in held.indices { held[i] = 0 }
+        heldOpen = false
+        sendGain = 0
+    }
+
     private func frame(_ input: [Float]) {
         if muted {
             // A real mute: nothing is sent at all (as the desktop).
             if gate.reset() { onSpeaking?(false) }
+            clearHeld()
             return
         }
         var samples = input
         // Background noise out first, so the speaking detection and
-        // everyone else only hear your voice.
-        if noiseSuppression { denoise(&samples) }
-        let (open, changed) = gate.process(samples)
+        // everyone else only hear your voice. RNNoise also says how likely
+        // the frame is to be speech: with it, only a voice opens the mic,
+        // not a door, a keyboard or the TV's bangs.
+        var voice: Float?
+        if noiseSuppression { voice = denoise(&samples) }
+        let (open, changed) = gate.process(samples, voice: voice)
         if changed { onSpeaking?(open) }
         guard let encoder else { return }
-        // Below the speaking threshold silence is sent instead, which keeps
-        // the stream's timing steady rather than stopping and starting it.
+        // Send the frame before this one: open if it was, or if this one
+        // is (the lead-in to a word). Below the threshold, silence is sent
+        // instead, which keeps the stream's timing steady rather than
+        // stopping and starting it; the change is a 20 ms fade, not a cut.
+        let target: Float = heldOpen || open ? 1 : 0
+        let start = sendGain
+        let n = Float(Self.frame)
         for i in 0..<Self.frame {
-            pcm[i] = open ? Int16(max(-1, min(1, samples[i])) * 32767) : 0
+            let g = start + (target - start) * Float(i + 1) / n
+            pcm[i] = Int16(max(-1, min(1, held[i] * g)) * 32767)
         }
-        let n = pcm.withUnsafeBufferPointer { p in
+        sendGain = target
+        held = samples
+        heldOpen = open
+        let bytes = pcm.withUnsafeBufferPointer { p in
             packet.withUnsafeMutableBufferPointer { o in
                 opus_encode(encoder, p.baseAddress!, Int32(Self.frame), o.baseAddress!, Int32(o.count))
             }
         }
-        if n > 0 { onFrame?(Data(packet[0..<Int(n)])) }
+        if bytes > 0 { onFrame?(Data(packet[0..<Int(bytes)])) }
     }
 }
 
 extension VoiceEngine {
     /// RNNoise on one 20 ms frame: two of its 10 ms frames, so no extra
     /// delay or resampling. It works on 16-bit-scaled samples (tap thread).
-    fileprivate func denoise(_ s: inout [Float]) {
+    /// Returns how likely the frame is to be speech (0–1, the likelier of
+    /// its two halves).
+    fileprivate func denoise(_ s: inout [Float]) -> Float? {
         if denoiser == nil { denoiser = rnnoise_create(nil) }
-        guard let st = denoiser else { return }
+        guard let st = denoiser else { return nil }
+        var voice: Float = 0
         for off in stride(from: 0, to: s.count - 479, by: 480) {
             for i in 0..<480 { nsIn[i] = s[off + i] * 32768 }
-            nsIn.withUnsafeBufferPointer { inp in
+            let p = nsIn.withUnsafeBufferPointer { inp in
                 nsOut.withUnsafeMutableBufferPointer { outp in
-                    _ = rnnoise_process_frame(st, outp.baseAddress!, inp.baseAddress!)
+                    rnnoise_process_frame(st, outp.baseAddress!, inp.baseAddress!)
                 }
             }
+            voice = max(voice, p)
             for i in 0..<480 { s[off + i] = max(-1, min(1, nsOut[i] / 32768)) }
         }
+        return voice
     }
 }
 
@@ -769,16 +801,34 @@ final class SpeakingGate {
         return was
     }
 
-    func process(_ s: [Float]) -> (open: Bool, changed: Bool) {
+    /// voice: RNNoise's speech probability for the frame, when noise
+    /// suppression's on.
+    func process(_ s: [Float], voice: Float? = nil) -> (open: Bool, changed: Bool) {
         var sum: Float = 0
         for v in s { sum += v * v }
         let rms = (sum / Float(s.count)).squareRoot()
         let db = rms > 0 ? 20 * log10(rms) : -100
-        // The background: follows quiet quickly, loudness only slowly
-        // (about 1 dB a second), so speech doesn't count as background.
-        noise = db < noise ? noise * 0.8 + db * 0.2 : noise + 0.02
+        // The background: follows quiet quickly and loudness only slowly,
+        // and never learns from frames taken for speech (as the desktop).
+        // It used to creep up about 1 dB a second while you talked, so in
+        // a long stretch of talking the threshold rose until quieter words
+        // and the ends of sentences were cut off.
+        if db < noise {
+            noise += (db - noise) * 0.1
+        } else if !open {
+            noise += (db - noise) * 0.01
+        }
         let threshold = max(-65, min(-30, noise + 12))
-        if db > threshold { hang = 15 } else if hang > 0 { hang -= 1 }
+        let loud = db > threshold
+        let speech: Bool
+        if let voice {
+            // A voice to open it; once open, anything still voice-like
+            // (quieter syllables, trailing words) keeps it open.
+            speech = loud && voice >= (open ? 0.15 : 0.5)
+        } else {
+            speech = loud
+        }
+        if speech { hang = 15 } else if hang > 0 { hang -= 1 }
         let now = hang > 0
         defer { open = now }
         return (now, now != open)
