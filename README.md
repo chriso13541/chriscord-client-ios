@@ -70,6 +70,9 @@ Works:
   - Pinch or double-tap to zoom, and swipe sideways through the message's other media.
   - Save to Photos or share from there.
   - Videos stream as they decrypt, so they start right away (see below).
+  - Videos show a frame from the video in the chat, read through the streaming server so only the start is fetched.
+  - Text and code files (the desktop's list of types) show in the chat like the desktop's: name, size and line count, then the first 9 lines with line numbers and the desktop's highlighting colours, with copy, view all and save. The full viewer scrolls both ways or wraps lines. Only the first 256 KB is fetched, like the desktop.
+  - PDFs show their first page in the chat, with the page count. Tap for a full-screen viewer (iOS's PDFKit): pages one after another, pinch to zoom, which page you're on, and save or share.
   - Other files open in Quick Look.
 - Sending attachments: tap **+** beside the message box.
   - Or paste a picture into the message box (long-press it, then **Paste**): a copied screenshot, or an image from Safari or Photos. It attaches like the desktop's pasted images, and GIFs stay animated.

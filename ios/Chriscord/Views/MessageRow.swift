@@ -56,7 +56,13 @@ struct MessageRow: View {
                         MediaThumb(attachment: att, namespace: mediaNS) { viewer = ViewerStart(index: i) }
                     }
                     ForEach(files, id: \.self) { att in
-                        FileChip(attachment: att) { await open(att) }
+                        if TextFiles.isText(att) {
+                            TextFileCard(attachment: att) { await open(att) }
+                        } else if PdfFiles.isPdf(att) {
+                            PdfCard(attachment: att) { await open(att) }
+                        } else {
+                            FileChip(attachment: att) { await open(att) }
+                        }
                     }
                     if let reactions = message.reactions, !reactions.isEmpty {
                         // Tap one: who reacted, and taking yours back.
@@ -182,7 +188,14 @@ private struct MediaThumb: View {
         }
         .onTapGesture(perform: onTap)
         .task(id: attachment.id) {
-            guard attachment.isImage, thumbnail == nil else { return }
+            guard thumbnail == nil else { return }
+            if attachment.isVideo {
+                // A frame from it, read through the streaming server.
+                let img = await VideoThumbs.shared.thumbnail(for: attachment, store: store)
+                withAnimation(.easeOut(duration: 0.2)) { thumbnail = img }
+                return
+            }
+            guard attachment.isImage else { return }
             do {
                 let url = try await store.fileURL(for: attachment)
                 thumbnail = await Task.detached { Thumbnailer.downsample(url, maxPixel: 1200) }.value
@@ -193,9 +206,26 @@ private struct MediaThumb: View {
         }
     }
 
+    /// The card's height: the video's own shape, within limits.
+    private var videoHeight: CGFloat {
+        guard let t = thumbnail, t.size.width > 0 else { return 158 }
+        return min(340, max(140, 280 * t.size.height / t.size.width))
+    }
+
     private var videoCard: some View {
         ZStack(alignment: .bottomLeading) {
-            LinearGradient(colors: [store.palette.bgLight, .black], startPoint: .top, endPoint: .bottom)
+            if let thumbnail {
+                Image(uiImage: thumbnail)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 280, height: videoHeight)
+                    .clipped()
+                    .transition(.opacity)
+                // Keeps the name readable over the picture.
+                LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .center, endPoint: .bottom)
+            } else {
+                LinearGradient(colors: [store.palette.bgLight, .black], startPoint: .top, endPoint: .bottom)
+            }
             // The desktop's round play button.
             Icon("play_arrow", size: 32)
                 .foregroundStyle(.white)
@@ -212,7 +242,7 @@ private struct MediaThumb: View {
             .foregroundStyle(.white)
             .padding(10)
         }
-        .frame(width: 280, height: 158)
+        .frame(width: 280, height: videoHeight)
     }
 }
 
