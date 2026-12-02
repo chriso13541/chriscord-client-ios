@@ -37,7 +37,7 @@ func TestVoiceFrameMatchesDesktop(t *testing.T) {
 		t.Fatalf("sealed frame differs from the desktop's:\n got %s\nwant %s", got, desktopFrame)
 	}
 	raw, _ := hex.DecodeString(desktopFrame)
-	sealed, kid, counter, err := frameHeader(raw)
+	sealed, kid, counter, err := frameHeader(kindAudio, raw)
 	if err != nil || kid != 3 || counter != 77 {
 		t.Fatalf("header: kid %d counter %d err %v", kid, counter, err)
 	}

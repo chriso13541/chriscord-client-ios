@@ -1,8 +1,8 @@
 package chriscord
 
 // voice_frame.go — the pure crypto pieces of call encryption, copied from
-// the desktop's e2ee_frame.go (audio only: the phone doesn't send or show
-// video yet). voice_crypto.go uses them. voice_frame_test.go pins the wire
+// the desktop's e2ee_frame.go (audio, and H.264 for watching screen
+// shares: the phone doesn't send video). voice_crypto.go uses them. voice_frame_test.go pins the wire
 // format against values the desktop's code produces.
 //
 // A sealed frame is
@@ -40,8 +40,12 @@ const (
 	e2eeMagic0     = 0xCC // "chriscord"
 	e2eeMagic1     = 0xE2 // "e2ee"
 
+	// The NAL header byte a sealed H.264 frame travels under (see wrapH264).
+	e2eeH264NALHeader = 0x01
+
 	// What the media kinds are called in the associated data.
 	kindAudio = 'a'
+	kindH264  = 'h'
 
 	// The version of call-key messages (hello, key) that carry ML-KEM too
 	// (the desktop's pqVersion).
@@ -66,16 +70,100 @@ func sealFrameWith(aead cipher.AEAD, kid byte, counter uint32, kind byte, frame 
 	aad := append(trailer[:], kind)
 	out := make([]byte, 0, len(frame)+e2eeOverhead)
 	out = aead.Seal(out, frameNonce(counter), frame, aad)
-	return append(out, trailer[:]...)
+	out = append(out, trailer[:]...)
+	if kind == kindH264 {
+		return wrapH264(out)
+	}
+	return out
 }
 
-// frameHeader reads a sealed frame's key id and counter without decrypting.
-func frameHeader(frame []byte) (sealed []byte, kid byte, counter uint32, err error) {
-	n := len(frame)
-	if n < e2eeOverhead || frame[n-2] != e2eeMagic0 || frame[n-1] != e2eeMagic1 {
+// frameHeader reads a sealed frame's key id and counter without decrypting
+// (after unwrapping, for H.264). Returns the bytes to open.
+func frameHeader(kind byte, frame []byte) (sealed []byte, kid byte, counter uint32, err error) {
+	sealed = frame
+	if kind == kindH264 {
+		if sealed, err = unwrapH264(frame); err != nil {
+			return nil, 0, 0, err
+		}
+	}
+	n := len(sealed)
+	if n < e2eeOverhead || sealed[n-2] != e2eeMagic0 || sealed[n-1] != e2eeMagic1 {
 		return nil, 0, 0, errE2EEFrame
 	}
-	return frame, frame[n-3], binary.BigEndian.Uint32(frame[n-7 : n-3]), nil
+	return sealed, sealed[n-3], binary.BigEndian.Uint32(sealed[n-7 : n-3]), nil
+}
+
+// ── H.264 ─────────────────────────────────────────────────────────────────
+//
+// A sealed H.264 frame travels as one NAL unit with a fixed header byte,
+// escaped the way H.264 itself does it (emulation prevention), so the
+// packetiser can't cut it at a start code. See the desktop's e2ee_frame.go.
+
+func wrapH264(sealed []byte) []byte {
+	out := make([]byte, 0, len(sealed)+len(sealed)/64+8)
+	out = append(out, 0, 0, 0, 1, e2eeH264NALHeader)
+	zeros := 0
+	for _, b := range sealed {
+		if zeros >= 2 && b <= 3 {
+			out = append(out, 3)
+			zeros = 0
+		}
+		out = append(out, b)
+		if b == 0 {
+			zeros++
+		} else {
+			zeros = 0
+		}
+	}
+	return out
+}
+
+func unwrapH264(au []byte) ([]byte, error) {
+	switch {
+	case bytes.HasPrefix(au, []byte{0, 0, 0, 1}):
+		au = au[4:]
+	case bytes.HasPrefix(au, []byte{0, 0, 1}):
+		au = au[3:]
+	}
+	if len(au) < 2 || au[0] != e2eeH264NALHeader {
+		return nil, errE2EEFrame
+	}
+	au = au[1:]
+	out := make([]byte, 0, len(au))
+	zeros := 0
+	for i := 0; i < len(au); i++ {
+		b := au[i]
+		if zeros >= 2 && b == 3 {
+			zeros = 0
+			continue // an escape byte
+		}
+		if zeros >= 2 && b <= 2 {
+			return nil, errE2EEFrame // a start code: more than one NAL — not ours
+		}
+		out = append(out, b)
+		if b == 0 {
+			zeros++
+		} else {
+			zeros = 0
+		}
+	}
+	return out, nil
+}
+
+// h264HasKeyframe: an Annex B access unit holds an IDR picture (or the SPS
+// that comes with one) — something a decoder can start from.
+func h264HasKeyframe(au []byte) bool {
+	for i := 0; i+3 < len(au); i++ {
+		if au[i] != 0 || au[i+1] != 0 || au[i+2] != 1 {
+			continue
+		}
+		switch au[i+3] & 0x1f {
+		case 5, 7:
+			return true
+		}
+		i += 2
+	}
+	return false
 }
 
 // openSealed decrypts a frame frameHeader accepted.

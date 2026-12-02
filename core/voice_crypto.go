@@ -288,7 +288,7 @@ func (cc *callCrypto) seal(kind byte, frame []byte) []byte {
 
 // open decrypts one frame from sender; ok false means drop it.
 func (cc *callCrypto) open(sender string, kind byte, frame []byte) ([]byte, bool) {
-	sealed, kid, counter, err := frameHeader(frame)
+	sealed, kid, counter, err := frameHeader(kind, frame)
 	if err != nil {
 		cc.noteDropped(sender, "not encrypted")
 		return nil, false

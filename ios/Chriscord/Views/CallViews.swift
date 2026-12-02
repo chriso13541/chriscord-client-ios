@@ -103,6 +103,9 @@ private struct VoiceOccupantRow: View {
                 .foregroundStyle(talking ? p.textStrong : p.textMuted)
                 .lineLimit(1)
             Spacer(minLength: 4)
+            if call.screenOn.contains(user) {
+                LivePill()
+            }
             if otherDevice {
                 Icon("devices", size: 16)
                     .foregroundStyle(p.textMuted)
@@ -167,6 +170,11 @@ struct CallOverlay: View {
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.presented)
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.inCall)
+        // Watching someone's screen share: full screen (StreamViewer.swift).
+        .fullScreenCover(isPresented: Binding(get: { call.watching != nil },
+                                              set: { if !$0 { call.stopWatching() } })) {
+            StreamViewer()
+        }
         // Holding someone (their tile, or their row in the drawer).
         .sheet(item: Binding(get: { call.menuUser.map(ProfileTarget.init) },
                              set: { call.menuUser = $0?.id })) { CallUserSheet(user: $0.id) }
@@ -320,16 +328,25 @@ struct CallScreen: View {
 
     /// Two to a row; an odd one out sits in the middle (as Discord).
     private func tiles(width: CGFloat) -> some View {
-        let people = store.call.participants
+        let call = store.call
+        let people = call.participants
+        // Everyone, then a tile for each screen being shared (as the
+        // desktop's call shows them).
+        let entries = people.map { CallEntry(user: $0, screen: false) }
+            + people.filter { $0 != call.me && call.screenOn.contains($0) }.map { CallEntry(user: $0, screen: true) }
         let gap: CGFloat = 14
-        let alone = people.count == 1
+        let alone = entries.count == 1
         let side = alone ? min(width - 64, 300) : (width - gap * 3) / 2
-        let rows = stride(from: 0, to: people.count, by: 2).map { Array(people[$0..<min($0 + 2, people.count)]) }
+        let rows = stride(from: 0, to: entries.count, by: 2).map { Array(entries[$0..<min($0 + 2, entries.count)]) }
         let grid = VStack(spacing: gap) {
             ForEach(rows, id: \.self) { row in
                 HStack(spacing: gap) {
-                    ForEach(row, id: \.self) { user in
-                        ParticipantTile(user: user, side: side)
+                    ForEach(row, id: \.self) { e in
+                        if e.screen {
+                            StreamTile(user: e.user, side: side)
+                        } else {
+                            ParticipantTile(user: e.user, side: side)
+                        }
                     }
                 }
             }
@@ -347,7 +364,68 @@ struct CallScreen: View {
             ScrollView { grid }
         }
         .frame(maxHeight: .infinity)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: people)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: entries)
+    }
+}
+
+private struct CallEntry: Hashable {
+    var user: String
+    var screen: Bool
+}
+
+/// The desktop's red LIVE label.
+struct LivePill: View {
+    var body: some View {
+        Text("LIVE")
+            .font(.system(size: 10, weight: .heavy))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5).padding(.vertical, 1.5)
+            .background(Color.ccRed, in: RoundedRectangle(cornerRadius: 4))
+            .accessibilityLabel("Sharing their screen")
+    }
+}
+
+/// Someone's screen share in the call (the desktop's "is sharing their
+/// screen" tile): tap to watch it full screen.
+private struct StreamTile: View {
+    let user: String
+    let side: CGFloat
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let call = store.call
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        Button { call.watch(user) } label: {
+            ZStack {
+                shape.fill(RadialGradient(colors: [Color(hex: "#232a36"), Color(hex: "#0b0d11")],
+                                          center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: side * 0.8))
+                VStack(spacing: 8) {
+                    Icon("screen_share", size: 30).foregroundStyle(.white.opacity(0.85))
+                    Text("\(store.displayName(user)) is sharing their screen")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .padding(.horizontal, 10)
+                    Text("Watch Stream")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(store.palette.accent, in: RoundedRectangle(cornerRadius: 6))
+                }
+                VStack {
+                    HStack { LivePill(); Spacer() }
+                    Spacer()
+                }
+                .padding(8)
+            }
+            .frame(width: side, height: side)
+            .clipShape(shape)
+            .contentShape(shape)
+        }
+        .buttonStyle(ChromePressStyle())
+        .accessibilityLabel("\(store.displayName(user))'s screen")
+        .accessibilityHint("Watch it")
     }
 }
 
@@ -385,6 +463,7 @@ private struct ParticipantTile: View {
                     AvatarView(username: user, size: 18)
                     Text(user == call.me ? "\(store.displayName(user)) (you)" : store.displayName(user))
                         .lineLimit(1)
+                    if call.screenOn.contains(user) { LivePill() }
                     MuteBadges(user: user, status: st, size: 15)
                 }
                 .font(.footnote.weight(.semibold))

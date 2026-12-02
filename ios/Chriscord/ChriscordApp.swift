@@ -1,7 +1,39 @@
 import SwiftUI
 
+/// Which ways the screen may turn. The app is portrait, except while you're
+/// watching a screen share (StreamViewer), which can go sideways.
+@MainActor
+enum OrientationLock {
+    static var mask: UIInterfaceOrientationMask = UIDevice.current.userInterfaceIdiom == .pad ? .all : .portrait
+
+    /// Lets the screen turn (watching a stream), or puts it back upright.
+    static func set(_ m: UIInterfaceOrientationMask, rotateTo: UIInterfaceOrientationMask? = nil) {
+        guard UIDevice.current.userInterfaceIdiom != .pad else { return }
+        mask = m
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        for w in scene.windows {
+            var vc = w.rootViewController
+            while let v = vc {
+                v.setNeedsUpdateOfSupportedInterfaceOrientations()
+                vc = v.presentedViewController
+            }
+        }
+        if let to = rotateTo {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: to)) { _ in }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        MainActor.assumeIsolated { OrientationLock.mask }
+    }
+}
+
 @main
 struct ChriscordApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = ChatStore()
     @Environment(\.scenePhase) private var scenePhase
 

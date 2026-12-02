@@ -85,6 +85,7 @@ type Client struct {
 	voiceMu       sync.Mutex
 	voice         *voiceSession
 	voiceSink     VoiceSink
+	streamSink    StreamSink
 	voiceMuted    atomic.Bool
 	voiceDeafened atomic.Bool
 	callKeys      *callCrypto

@@ -71,6 +71,10 @@ final class VoiceEngine: @unchecked Sendable {
     private var nsIn = [Float](repeating: 0, count: 480)
     private var nsOut = [Float](repeating: 0, count: 480)
 
+    /// What's played: stereo, so a screen share's sound keeps its sides
+    /// (voices go to both).
+    private static let stereo48k = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
+                                                 channels: 2, interleaved: false)!
     private static let mono48k = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
                                                channels: 1, interleaved: false)!
 
@@ -181,17 +185,20 @@ final class VoiceEngine: @unchecked Sendable {
         // back into its microphone.
         try input.setVoiceProcessingEnabled(true)
 
-        let src = AVAudioSourceNode(format: Self.mono48k) { [unowned self] silence, _, frames, abl in
+        let src = AVAudioSourceNode(format: Self.stereo48k) { [unowned self] silence, _, frames, abl in
             let out = UnsafeMutableAudioBufferListPointer(abl)
-            guard let data = out[0].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            guard out.count >= 2,
+                  let left = out[0].mData?.assumingMemoryBound(to: Float.self),
+                  let right = out[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
             let n = Int(frames)
-            data.update(repeating: 0, count: n)
-            if !self.mix(into: data, count: n) { silence.pointee = true }
+            left.update(repeating: 0, count: n)
+            right.update(repeating: 0, count: n)
+            if !self.mix(left: left, right: right, count: n) { silence.pointee = true }
             return noErr
         }
         source = src
         engine.attach(src)
-        engine.connect(src, to: engine.mainMixerNode, format: Self.mono48k)
+        engine.connect(src, to: engine.mainMixerNode, format: Self.stereo48k)
         engine.attach(sfxPlayer)
         let sounds = sfx.values.first?.format
         if let sounds {
@@ -282,10 +289,28 @@ final class VoiceEngine: @unchecked Sendable {
     /// packets just before it went missing: they're filled in with Opus'
     /// loss concealment, so a gap sounds like a smear rather than a click.
     func receive(user: String, opus: Data, lost: Int) {
+        decode(key: user, channels: 1, opus: opus, lost: lost)
+    }
+
+    /// One packet of the sound of a screen share you're watching (stereo).
+    /// Kept apart from their voice as "screen:<user>": its own volume, and
+    /// deafening doesn't silence it (as on the desktop).
+    func receiveStream(user: String, opus: Data, lost: Int) {
+        decode(key: "screen:" + user, channels: 2, opus: opus, lost: lost)
+    }
+
+    /// How much longer than usual a screen share's sound waits before it
+    /// plays, to line it up with its picture (ms; 0 to 400).
+    func setStreamDelay(_ ms: Double, for user: String) {
+        let extra = Int(max(0, min(400, ms)) * 48)
+        lock.locked { remotes["screen:" + user]?.extra = extra }
+    }
+
+    private func decode(key: String, channels: Int, opus: Data, lost: Int) {
         let r: RemoteVoice? = lock.locked {
-            if let r = remotes[user] { return r }
-            guard let r = RemoteVoice() else { return nil }
-            remotes[user] = r
+            if let r = remotes[key] { return r }
+            guard let r = RemoteVoice(channels: channels) else { return nil }
+            remotes[key] = r
             return r
         }
         guard let r else { return }
@@ -296,7 +321,7 @@ final class VoiceEngine: @unchecked Sendable {
                 let n = r.scratch.withUnsafeMutableBufferPointer {
                     opus_decode_float(r.decoder, nil, 0, $0.baseAddress!, Int32(Self.frame), 0)
                 }
-                if n > 0 { push(r, count: Int(n)) }
+                if n > 0 { push(r, frames: Int(n)) }
             }
         }
         let n = opus.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int32 in
@@ -305,11 +330,11 @@ final class VoiceEngine: @unchecked Sendable {
                 opus_decode_float(r.decoder, p, Int32(raw.count), $0.baseAddress!, Int32(RemoteVoice.maxFrame), 0)
             }
         }
-        if n > 0 { push(r, count: Int(n)) }
+        if n > 0 { push(r, frames: Int(n)) }
     }
 
-    private func push(_ r: RemoteVoice, count: Int) {
-        lock.locked { r.write(r.scratch, count: count) }
+    private func push(_ r: RemoteVoice, frames: Int) {
+        lock.locked { r.write(r.scratch, frames: frames) }
     }
 
     /// Someone left the call: their queue and decoder go.
@@ -317,18 +342,27 @@ final class VoiceEngine: @unchecked Sendable {
         lock.locked { remotes[user] = nil }
     }
 
+    /// Stopped watching someone's screen: its sound goes.
+    func forgetStream(_ user: String) {
+        lock.locked { remotes["screen:" + user] = nil }
+    }
+
     /// Audio thread. false when nothing was playing.
-    private func mix(into out: UnsafeMutablePointer<Float>, count n: Int) -> Bool {
+    private func mix(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count n: Int) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         var any = false
         let deaf = _deafened
-        for (user, r) in remotes {
-            let vol = deaf ? 0 : (volumes[user] ?? 1)
-            if r.read(into: out, count: n, volume: vol) { any = true }
+        for (key, r) in remotes {
+            // Deafened: voices go quiet, streams you're watching don't.
+            let vol = (deaf && r.channels == 1) ? 0 : (volumes[key] ?? 1)
+            if r.read(left: left, right: right, count: n, volume: vol) { any = true }
         }
         if any {
-            for i in 0..<n { out[i] = max(-1, min(1, out[i])) }
+            for i in 0..<n {
+                left[i] = max(-1, min(1, left[i]))
+                right[i] = max(-1, min(1, right[i]))
+            }
         }
         return any
     }
@@ -403,8 +437,10 @@ extension VoiceEngine {
     }
 }
 
-/// One other person's voice: their decoder and what's waiting to play.
-/// Everything except the decoder (decodeLock) is under the engine's lock.
+/// One other person's voice (mono), or a screen share's sound (stereo):
+/// its decoder and what's waiting to play, in frames (one sample per
+/// channel). Everything except the decoder (decodeLock) is under the
+/// engine's lock.
 final class RemoteVoice {
     static let maxFrame = 5760     // the longest Opus packet (120 ms)
     static let capacity = 48_000   // 1 s
@@ -412,31 +448,43 @@ final class RemoteVoice {
     static let high = 48 * 120     // over this for 2 s: catch up
     static let most = 48 * 250     // over this: catch up straight away
 
+    let channels: Int
     let decoder: OpaquePointer
     let decodeLock = NSLock()
-    var scratch = [Float](repeating: 0, count: RemoteVoice.maxFrame)
-    private var ring = [Float](repeating: 0, count: RemoteVoice.capacity)
-    private var head = 0  // next to read
-    private var count = 0
+    var scratch: [Float]
+    /// Held back this much more (frames): a screen share's sound waiting
+    /// for its picture.
+    var extra = 0
+    private var ring: [Float]
+    private var head = 0  // next frame to read
+    private var count = 0 // frames queued
     private var priming = true
-    private var fade = 0  // samples left of a fade-in
+    private var fade = 0  // frames left of a fade-in
     private var highFor = 0
 
-    init?() {
+    init?(channels: Int = 1) {
         var err: Int32 = 0
-        guard let d = opus_decoder_create(Int32(VoiceEngine.sampleRate), 1, &err), err == OPUS_OK else { return nil }
+        guard let d = opus_decoder_create(Int32(VoiceEngine.sampleRate), Int32(channels), &err), err == OPUS_OK else { return nil }
         decoder = d
+        self.channels = channels
+        scratch = [Float](repeating: 0, count: Self.maxFrame * channels)
+        ring = [Float](repeating: 0, count: Self.capacity * channels)
     }
 
     deinit { opus_decoder_destroy(decoder) }
 
-    func write(_ src: [Float], count n: Int) {
+    private var target: Int { Self.target + extra }
+
+    /// n frames from src (interleaved when stereo).
+    func write(_ src: [Float], frames n: Int) {
+        let ch = channels
         for i in 0..<n {
             if count == Self.capacity { head = (head + 1) % Self.capacity; count -= 1 } // full: oldest goes
-            ring[(head + count) % Self.capacity] = src[i]
+            let at = ((head + count) % Self.capacity) * ch
+            for c in 0..<ch { ring[at + c] = src[i * ch + c] }
             count += 1
         }
-        if count > Self.most { skip(to: Self.target) }
+        if count > Self.most + extra { skip(to: target) }
     }
 
     private func skip(to keep: Int) {
@@ -447,26 +495,31 @@ final class RemoteVoice {
         fade = 240
     }
 
-    /// Adds up to n samples into out. true if anything played.
-    func read(into out: UnsafeMutablePointer<Float>, count n: Int, volume: Float) -> Bool {
+    /// Adds up to n frames into left and right (a mono voice into both).
+    /// true if anything played.
+    func read(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count n: Int, volume: Float) -> Bool {
         if priming {
-            guard count >= Self.target else { return false }
+            guard count >= target else { return false }
             priming = false
             fade = 240 // 5 ms fade-in: no click as it starts
         }
         // A backlog that's stayed for 2 s (after a network stall) is
         // skipped, so it doesn't stay as delay for the rest of the call.
-        if count > Self.high {
+        if count > Self.high + extra {
             highFor += n
-            if highFor > 96_000 { skip(to: Self.target); highFor = 0 }
+            if highFor > 96_000 { skip(to: target); highFor = 0 }
         } else {
             highFor = 0
         }
         let take = min(n, count)
+        let ch = channels
         for i in 0..<take {
-            var s = ring[(head + i) % Self.capacity] * volume
-            if fade > 0 { s *= Float(240 - fade) / 240; fade -= 1 }
-            out[i] += s
+            var g = volume
+            if fade > 0 { g *= Float(240 - fade) / 240; fade -= 1 }
+            let at = ((head + i) % Self.capacity) * ch
+            let l = ring[at] * g
+            left[i] += l
+            right[i] += ch == 2 ? ring[at + 1] * g : l
         }
         head = (head + take) % Self.capacity
         count -= take

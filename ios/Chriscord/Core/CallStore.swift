@@ -50,6 +50,97 @@ final class VoiceSinkBridge: NSObject, ChriscordVoiceSinkProtocol, @unchecked Se
     }
 }
 
+/// Hands the screen share you're watching from Go to the picture and the
+/// sound engine, and keeps the two in step (on Go's goroutines).
+///
+/// Like the desktop: both come stamped with when they were captured on the
+/// sharer's clock. How long after capture each reaches this phone (on this
+/// phone's clock — the two clocks' difference is the same for both, so it
+/// cancels out) shows how far the picture lags the sound; the sound is held
+/// back by that much more.
+final class StreamSinkBridge: NSObject, ChriscordStreamSinkProtocol, @unchecked Sendable {
+    let engine: VoiceEngine
+    let video: StreamVideo
+    private let lock = NSLock()
+    private var watching: String?
+    private var videoLag: Double?
+    private var audioLag: Double?
+    private var packets = 0
+    private var delay: Double = 0
+
+    init(engine: VoiceEngine, video: StreamVideo) {
+        self.engine = engine
+        self.video = video
+    }
+
+    /// Whose screen to pass on (nil: nobody's).
+    func watch(_ user: String?) {
+        lock.lock()
+        watching = user
+        videoLag = nil; audioLag = nil; packets = 0; delay = 0
+        lock.unlock()
+    }
+
+    private func isWatched(_ user: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return watching == user
+    }
+
+    private static func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
+
+    func onStreamFrame(_ user: String?, frame: Data?, key: Bool, capMs: Double) {
+        guard let user, let frame, isWatched(user) else { return }
+        video.push(frame, key: key)
+        let lag = Self.nowMs() - capMs
+        lock.lock()
+        // Smoothed, so one slow frame doesn't yank the sound around; a big
+        // jump (a new share, a reconnect) is taken as it is.
+        if let v = videoLag, abs(v - lag) < 500 { videoLag = v * 0.9 + lag * 0.1 } else { videoLag = lag }
+        lock.unlock()
+    }
+
+    func onStreamAudio(_ user: String?, opus: Data?, lost: Int, capMs: Double) {
+        guard let user, let opus, !opus.isEmpty, isWatched(user) else { return }
+        engine.receiveStream(user: user, opus: opus, lost: lost)
+        let lag = Self.nowMs() - capMs
+        lock.lock()
+        if let a = audioLag, abs(a - lag) < 500 { audioLag = a * 0.95 + lag * 0.05 } else { audioLag = lag }
+        packets += 1
+        var apply: Double?
+        if packets % 25 == 0, let v = videoLag, let a = audioLag {
+            // The picture shows as soon as it's decoded (~10 ms); the sound
+            // already waits 60 ms in its queue.
+            let want = max(0, min(400, (v + 10) - (a + 60)))
+            if abs(want - delay) > 15 { delay = want; apply = want }
+        }
+        lock.unlock()
+        if let apply { engine.setStreamDelay(apply, for: user) }
+    }
+}
+
+/// How big a screen share you want sent to this phone (the desktop's
+/// "Override stream native settings"): the server asks the sharer for a
+/// smaller version when someone wants less.
+enum StreamQuality: String, CaseIterable, Identifiable {
+    case source, hd, sd
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .source: "Source"
+        case .hd: "720p"
+        case .sd: "480p"
+        }
+    }
+    var limit: (height: Int, fps: Int) {
+        switch self {
+        case .source: (0, 0)
+        case .hd: (720, 30)
+        case .sd: (480, 30)
+        }
+    }
+}
+
 /// Calls: who's in which voice channel on the server, and the one this
 /// phone is in. Like the desktop, mute and deafen stay as you left them,
 /// for the next call.
@@ -62,6 +153,14 @@ final class CallStore {
     var muteStates: [String: PeerMute] = [:]
     var serverMuted: Set<String> = []
     var serverDeafened: Set<String> = []
+    /// Who's sharing their screen (in any call).
+    var screenOn: Set<String> = []
+
+    /// Whose screen share this phone is watching (nil: nobody's).
+    var watching: String?
+    /// Its picture's size, once the first frame's shown (nil: waiting).
+    var streamSize: CGSize?
+    var streamQuality = StreamQuality(rawValue: UserDefaults.standard.string(forKey: "streamQuality") ?? "") ?? .source
 
     // The call this phone is in.
     var boardID: String?
@@ -110,7 +209,9 @@ final class CallStore {
     var inCall: Bool { boardID != nil }
 
     @ObservationIgnored let engine = VoiceEngine()
+    @ObservationIgnored let streamVideo = StreamVideo()
     @ObservationIgnored private let sink: VoiceSinkBridge
+    @ObservationIgnored private let streamSink: StreamSinkBridge
     @ObservationIgnored private let core: Core
     @ObservationIgnored weak var chat: ChatStore?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
@@ -118,7 +219,9 @@ final class CallStore {
     init(core: Core) {
         self.core = core
         sink = VoiceSinkBridge(engine: engine)
+        streamSink = StreamSinkBridge(engine: engine, video: streamVideo)
         core.c.setVoiceSink(sink)
+        core.c.setStreamSink(streamSink)
         let c = core
         engine.onFrame = { data in c.c.sendVoiceFrame(data) }
         engine.onSpeaking = { [weak self] open in
@@ -130,11 +233,78 @@ final class CallStore {
         engine.onFailure = { [weak self] text in
             MainActor.assumeIsolated { self?.chat?.notice = text }
         }
+        streamVideo.onNeedKeyframe = { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let user = self?.watching else { return }
+                    Task.detached { _ = try? c.c.requestScreenKeyframe(user) }
+                }
+            }
+        }
+        streamVideo.onFirstFrame = { [weak self] size in
+            MainActor.assumeIsolated { self?.streamSize = size }
+        }
         engine.muted = muted
         engine.deafened = deafened
         engine.noiseSuppression = noiseSuppression
         for (user, a) in userAudio { engine.setVolume(Float(a.muted ? 0 : a.volume), for: user) }
     }
+
+    // MARK: - Watching screen shares
+
+    /// Starts watching someone's screen share (one at a time on the phone).
+    func watch(_ user: String) {
+        guard inCall, user != me else { return }
+        if watching == user { return }
+        if let old = watching { stopWatching(old, tellServer: true) }
+        watching = user
+        streamSize = nil
+        streamVideo.reset()
+        streamSink.watch(user)
+        engine.setVolume(Float(streamAudio(user).muted ? 0 : streamAudio(user).volume), for: "screen:" + user)
+        sendWatch(user, true)
+    }
+
+    /// Stops watching (closing the viewer, or the share ended).
+    func stopWatching() {
+        guard let user = watching else { return }
+        stopWatching(user, tellServer: true)
+    }
+
+    private func stopWatching(_ user: String, tellServer: Bool) {
+        streamSink.watch(nil)
+        engine.forgetStream(user)
+        streamVideo.reset()
+        if watching == user {
+            watching = nil
+            streamSize = nil
+        }
+        if tellServer, inCall { sendWatch(user, false) }
+    }
+
+    private func sendWatch(_ user: String, _ on: Bool) {
+        let core = self.core, limit = streamQuality.limit
+        Task.detached {
+            do {
+                try core.c.watchScreen(user, watch: on, height: limit.height, fps: limit.fps)
+            } catch {
+                await MainActor.run { self.chat?.notice = "Couldn’t \(on ? "watch" : "stop watching"): \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    func setStreamQuality(_ q: StreamQuality) {
+        streamQuality = q
+        UserDefaults.standard.set(q.rawValue, forKey: "streamQuality")
+        if let user = watching { sendWatch(user, true) } // the server goes by the latest
+    }
+
+    /// A stream's own volume and mute (the desktop keeps them per sharer).
+    func streamAudio(_ user: String) -> UserAudio { audio("screen:" + user) }
+
+    func setStreamVolume(_ v: Double, for user: String) { setVolume(v, for: "screen:" + user) }
+
+    func toggleStreamMute(_ user: String) { toggleLocalMute("screen:" + user) }
 
     // MARK: - Noise suppression
 
@@ -405,6 +575,7 @@ final class CallStore {
         encryption = CallEncryption()
         joinedAt = nil
         withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { presented = false }
+        if let user = watching { stopWatching(user, tellServer: false) }
     }
 
     /// Off the server altogether (left it, switched, signed out).
@@ -414,6 +585,7 @@ final class CallStore {
         reconnecting = [:]
         muteStates = [:]
         serverMuted = []
+        screenOn = []
         serverDeafened = []
     }
 
@@ -428,6 +600,7 @@ final class CallStore {
         Task {
             do {
                 try await background { try core.c.joinVoice(b, others: others) }
+                if let user = self.watching { self.streamVideo.reset(); self.sendWatch(user, true) }
             } catch {
                 self.chat?.notice = "Couldn’t rejoin the call: \(error.localizedDescription)"
             }
@@ -507,8 +680,10 @@ final class CallStore {
         var muteStates: [String: PeerMute]?
         var serverMuted: [String]?
         var serverDeafened: [String]?
+        var screenOn: [String]?
         enum CodingKeys: String, CodingKey {
             case channels, reconnecting
+            case screenOn = "screen_on"
             case muteStates = "mute_states"
             case serverMuted = "server_muted"
             case serverDeafened = "server_deafened"
@@ -544,6 +719,12 @@ final class CallStore {
             if let m = s.muteStates { muteStates.merge(m) { _, new in new } }
             serverMuted = Set(s.serverMuted ?? [])
             serverDeafened = Set(s.serverDeafened ?? [])
+            screenOn = Set(s.screenOn ?? [])
+            // The share you're watching ended (or they left).
+            if let w = watching, !screenOn.contains(w) || !(channels[boardID ?? ""] ?? []).contains(w) {
+                stopWatching(w, tellServer: false)
+                chat?.notice = "\(chat?.displayName(w) ?? w) stopped sharing their screen"
+            }
             if let b = boardID {
                 let now = Set(channels[b] ?? [])
                 for gone in before.subtracting(now) where gone != me {
@@ -599,6 +780,7 @@ final class CallStore {
             guard !Task.isCancelled, self.boardID == b else { return }
             let others = self.othersJSON(b)
             _ = try? await background { try core.c.reconnectVoice(others) }
+            if let user = self.watching { self.streamVideo.reset(); self.sendWatch(user, true) }
         }
     }
 }

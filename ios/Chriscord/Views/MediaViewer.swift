@@ -197,7 +197,9 @@ private struct VideoPage: View {
             }
         }
         .task(id: attachment.id) {
-            try? AVAudioSession.sharedInstance().setCategory(.playback) // sound even with the silent switch on
+            // Sound even with the silent switch on — but not in a call, whose
+            // audio session (microphone, echo cancelling) mustn't be changed.
+            if !store.call.inCall { try? AVAudioSession.sharedInstance().setCategory(.playback) }
             do {
                 let url = try store.streamURL(for: attachment)
                 let p = AVPlayer(url: url)

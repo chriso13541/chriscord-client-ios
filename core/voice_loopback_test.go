@@ -27,6 +27,7 @@ type fakeVoiceServer struct {
 	conn  *websocket.Conn
 	wmu   sync.Mutex
 	heard [][]byte // the phone's packets, still sealed
+	asked []string // voice_watch / voice_keyframe messages, as "type:target"
 	ready chan struct{}
 }
 
@@ -48,6 +49,10 @@ func (s *fakeVoiceServer) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch m["type"] {
+		case "voice_watch", "voice_keyframe":
+			s.mu.Lock()
+			s.asked = append(s.asked, m["type"].(string)+":"+m["target"].(string))
+			s.mu.Unlock()
 		case "voice_offer":
 			s.answer(m["sdp"].(string))
 		case "voice_renegotiate_answer":
@@ -113,6 +118,14 @@ func (s *fakeVoiceServer) answer(sdp string) {
 	_ = pc.SetLocalDescription(ans)
 	s.send(map[string]interface{}{"type": "voice_answer", "board_id": "voice1", "sdp": ans.SDP})
 }
+
+type streamSinkFunc struct {
+	frame func(user string, frame []byte, key bool, capMs float64)
+	audio func(user string, opus []byte, lost int, capMs float64)
+}
+
+func (f streamSinkFunc) OnStreamFrame(u string, b []byte, k bool, c float64) { f.frame(u, b, k, c) }
+func (f streamSinkFunc) OnStreamAudio(u string, b []byte, l int, c float64) { f.audio(u, b, l, c) }
 
 type sinkFunc func(user string, opus []byte, lost int)
 
@@ -183,7 +196,7 @@ func TestVoiceLoopback(t *testing.T) {
 	if len(srv.heard) == 0 {
 		t.Fatal("the server never heard the phone")
 	}
-	sealed, kid, _, err := frameHeader(srv.heard[0])
+	sealed, kid, _, err := frameHeader(kindAudio, srv.heard[0])
 	if err != nil || kid != byte(mine.kid) {
 		t.Fatalf("the phone's packet isn't sealed: %v", err)
 	}
@@ -224,7 +237,63 @@ func TestVoiceLoopback(t *testing.T) {
 	if _, ok := got.Load("bob:bob-again"); !ok {
 		t.Fatal("bob stopped being heard after the renegotiation")
 	}
+
+	// Bob shares his screen and the phone watches: the server adds the
+	// picture and its sound, the phone gets whole, opened frames with their
+	// capture times.
+	var frames, sounds sync.Map
+	c.SetStreamSink(streamSinkFunc{
+		frame: func(u string, b []byte, key bool, capMs float64) {
+			frames.Store(u+":"+string(b), [2]float64{map[bool]float64{true: 1}[key], capMs})
+		},
+		audio: func(u string, b []byte, lost int, capMs float64) { sounds.Store(u+":"+string(b), capMs) },
+	})
+	if err := c.WatchScreen("bob", true, 720, 30); err != nil {
+		t.Fatal(err)
+	}
+	screen, _ := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000,
+		SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "screen-bob", "bob-screen")
+	screenSound, _ := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "screenaudio-bob", "bob-screen")
+	// On sections of their own (as a server adds them for a viewer).
+	for _, tr := range []webrtc.TrackLocal{screen, screenSound} {
+		if _, err := srv.pc.AddTransceiverFromTrack(tr, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	offer, _ = srv.pc.CreateOffer(nil)
+	_ = srv.pc.SetLocalDescription(offer)
+	srv.send(map[string]interface{}{"type": "voice_renegotiate", "board_id": "voice1", "sdp": offer.SDP})
+	// A keyframe as an encoder makes one: SPS, PPS, then an IDR slice
+	// (big enough to need several packets).
+	idr := append([]byte{0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, 0, 0, 0, 1, 0x65}, make([]byte, 5000)...)
+	for i := range idr[21:] {
+		idr[21+i] = byte(i%250 + 1)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for i := uint32(0); time.Now().Before(deadline); i++ {
+		_ = screen.WriteSample(media.Sample{Data: sealFrameWith(bobAEAD, 7, 5000+i, kindH264, idr), Duration: 33 * time.Millisecond})
+		_ = screenSound.WriteSample(media.Sample{Data: sealFrameWith(bobAEAD, 7, 9000+i, kindAudio, []byte("bob-screen-sound")), Duration: 20 * time.Millisecond})
+		time.Sleep(30 * time.Millisecond)
+		_, a := frames.Load("bob:" + string(idr))
+		_, b := sounds.Load("bob:bob-screen-sound")
+		if a && b {
+			break
+		}
+	}
+	got1, ok := frames.Load("bob:" + string(idr))
+	if !ok {
+		t.Fatal("bob's screen never reached the phone whole")
+	}
+	if got1.([2]float64)[0] != 1 {
+		t.Fatal("bob's keyframe wasn't seen as one")
+	}
+	if _, ok := sounds.Load("bob:bob-screen-sound"); !ok {
+		t.Fatal("bob's screen's sound never reached the phone")
+	}
 	srv.mu.Lock()
+	if !strings.Contains(strings.Join(srv.asked, ","), "voice_watch:bob") || !strings.Contains(strings.Join(srv.asked, ","), "voice_keyframe:bob") {
+		t.Fatalf("the server wasn't asked to forward bob's screen (and for a keyframe): %v", srv.asked)
+	}
 
 	// Leaving says so to the server.
 	c.LeaveVoice()

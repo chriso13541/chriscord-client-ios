@@ -374,13 +374,19 @@ func (c *Client) startVoice(board string, others []string, reason string) error 
 		}
 	})
 	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		if track.Kind() == webrtc.RTPCodecTypeAudio && strings.HasPrefix(track.ID(), "audio-") {
-			s.readVoice(track, strings.TrimPrefix(track.ID(), "audio-"))
-			return
+		id := track.ID()
+		switch {
+		case track.Kind() == webrtc.RTPCodecTypeAudio && strings.HasPrefix(id, "audio-"):
+			s.readVoice(track, strings.TrimPrefix(id, "audio-"))
+		case track.Kind() == webrtc.RTPCodecTypeAudio && strings.HasPrefix(id, "screenaudio-"):
+			s.readScreenAudio(track, strings.TrimPrefix(id, "screenaudio-"))
+		case track.Kind() == webrtc.RTPCodecTypeVideo && strings.HasPrefix(id, "screen-"):
+			s.readScreen(track, strings.TrimPrefix(id, "screen-")) // screenwatch.go
+		default:
+			// Cameras: not shown on the phone yet. Read and dropped so
+			// nothing backs up.
+			s.drain(track)
 		}
-		// Cameras, screen shares and their sound: not shown on the phone
-		// yet. Read and dropped so nothing backs up.
-		s.drain(track)
 	})
 
 	offer, err := pc.CreateOffer(nil)
