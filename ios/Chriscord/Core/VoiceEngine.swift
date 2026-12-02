@@ -508,6 +508,11 @@ final class RemoteVoice {
     private var highFor = 0
     private var frac = 0.0 // position between frames (a stream, playing a touch fast or slow)
     private var streamStarted = false
+    private var lowest = Int.max     // least waiting so far this second (a stream)
+    private var lowestLast = Int.max // ... over the last whole second
+    private var lowestFor = 0        // frames played this second
+    private var highest = 0          // most waiting so far this second
+    private var highestLast = 0      // ... over the last whole second
 
     var queuedMs: Double { (Double(count) - frac) / 48 }
 
@@ -600,11 +605,17 @@ final class RemoteVoice {
 
 extension RemoteVoice {
     /// A screen share's sound: the clock its picture follows, so it plays
-    /// steadily, never jumping. When it should be further behind or less far
-    /// (the delay changed, or the two computers' sound clocks drift apart)
-    /// it plays up to 3% slower or faster until it's there, which nobody
-    /// hears — the desktop's way (syncRate in voice.go). Only a real gap (no
-    /// sound arriving) makes it wait and start again.
+    /// steadily, never jumping. When there's more waiting than it needs (the
+    /// delay changed, or the two computers' sound clocks drift apart) it
+    /// plays 1% faster until it's back, or 1% slower when it's nearly run
+    /// out — too little to hear. Only a real gap (no sound arriving) makes
+    /// it wait and start again.
+    ///
+    /// The decision goes by the least that was waiting over the last second,
+    /// not by what's waiting this instant: the sound arrives in bursts, so
+    /// the instant amount swings up and down all the time, and following it
+    /// flipped the speed back and forth several times a second — a warble
+    /// that sounded like the stream playing over itself.
     ///
     /// Its cushion adapts like a voice's, but starts bigger and grows faster:
     /// a sharer's computer sends its sound in uneven bursts (gaps of 150–250
@@ -621,11 +632,31 @@ extension RemoteVoice {
             priming = false
             fade = 240
             frac = 0
+            lowest = Int.max; lowestLast = Int.max; lowestFor = 0
+            highest = 0; highestLast = 0
         }
         // Far too much waiting (a burst after a long stall): catch up now.
-        if count > target + 48 * 400 { skipSteady(to: target) }
-        let off = count - target
-        let rate = off > 48 * 15 ? 1.03 : (off < -48 * 15 ? 0.97 : 1.0)
+        if count > target + 48 * 400 { skipSteady(to: target); lowest = count; lowestLast = count }
+        // The least and the most waiting over each second.
+        lowest = min(lowest, count)
+        highest = max(highest, count)
+        lowestFor += n
+        if lowestFor >= 48_000 {
+            lowestLast = lowest
+            highestLast = highest
+            lowest = count
+            highest = count
+            lowestFor = 0
+        }
+        // Even its least over the last second was 20 ms more than it needs:
+        // spare delay, played off 1% fast. Even its most was short of what
+        // it needs (the delay was raised), or it nearly ran out (under
+        // 10 ms): 1% slow, to build up. Otherwise normal speed.
+        let rate: Double
+        if lowestLast == Int.max { rate = 1 }
+        else if lowestLast - target > 48 * 20 { rate = 1.01 }
+        else if highestLast < target || lowestLast < 48 * 10 { rate = 0.99 }
+        else { rate = 1 }
         var pos = frac
         var made = 0
         // About to run out: what's left fades to silence over its last 5 ms
