@@ -96,6 +96,7 @@ type relay struct {
 	mu    sync.Mutex
 	queue []relayed
 	peers map[string]*Client
+	drop  func(from string, msg map[string]interface{}) bool // lost on the way
 }
 
 type relayed struct {
@@ -123,7 +124,11 @@ func (r *relay) pump() {
 		}
 		m := r.queue[0]
 		r.queue = r.queue[1:]
+		drop := r.drop
 		r.mu.Unlock()
+		if drop != nil && drop(m.from, m.msg) {
+			continue
+		}
 		for name, c := range r.peers {
 			to, _ := m.msg["to"].(string)
 			if name == m.from || (to != "" && to != name) {
@@ -239,5 +244,52 @@ func TestNoRosterNoKeys(t *testing.T) {
 	}
 	if a.callKeys.snapshot().NoKeys == "" {
 		t.Fatal("the snapshot doesn't say why nobody can hear")
+	}
+}
+
+// Someone already in the call never got this phone's key (a message lost
+// while it joined): once the call connects, saying hello again gets it to
+// them, without leaving and joining again.
+func TestRehelloResendsLostKeys(t *testing.T) {
+	alice, bob := newRK(), newRK()
+	l := startLog(t, alice, RosterPolicy{Approvers: "owner", Need: "1"},
+		[]RosterMember{rosterMemberOf(alice), rosterMemberOf(bob)}, nil,
+		[]RosterAccess{{Board: "voice1", All: true}})
+	r := &relay{peers: map[string]*Client{}}
+	a := callPeer(t, "alice", alice.priv, r)
+	b := callPeer(t, "bob", bob.priv, r)
+	for _, c := range []*Client{a, b} {
+		c.roster.r, c.roster.state = l.r, rosterActive
+	}
+	a.callKeys.updateRoster(map[string][]string{"voice1": {"alice"}})
+	a.callKeys.begin("voice1")
+	a.callKeys.seal(kindAudio, []byte("talking alone"))
+	// bob joins; every key bob sends is lost on the way
+	r.drop = func(from string, m map[string]interface{}) bool {
+		d, _ := m["data"].(map[string]interface{})
+		return from == "bob" && d["t"] == "key"
+	}
+	st := map[string][]string{"voice1": {"alice", "bob"}}
+	a.callKeys.updateRoster(st)
+	b.callKeys.updateRoster(st)
+	b.callKeys.begin("voice1")
+	for i := 0; i < 12; i++ {
+		b.callKeys.seal(kindAudio, []byte("y"))
+		r.pump()
+		time.Sleep(100 * time.Millisecond)
+	}
+	time.Sleep(switchDelay)
+	if _, ok := a.callKeys.open("bob", kindAudio, b.callKeys.seal(kindAudio, []byte("bob"))); ok {
+		t.Fatal("the test's lost keys got through anyway")
+	}
+	// The call connects: hello again, nothing lost this time.
+	r.drop = nil
+	b.callKeys.rehello()
+	for i := 0; i < 5; i++ {
+		r.pump()
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, ok := a.callKeys.open("bob", kindAudio, b.callKeys.seal(kindAudio, []byte("bob"))); !ok {
+		t.Fatal("alice still can't hear bob after his hello again")
 	}
 }

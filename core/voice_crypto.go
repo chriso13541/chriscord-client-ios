@@ -179,6 +179,24 @@ func (cc *callCrypto) begin(board string) {
 	cc.emitState()
 }
 
+// rehello says hello to everyone in the call again, once the call's
+// connection is up. Everyone already known answers with their hello, which
+// makes each side send its current keys again (duplicates are ignored). So
+// a key message that went missing while joining — someone already in the
+// call never getting this phone's key, so they couldn't hear it until it
+// left and joined again — is put right as soon as the call connects.
+func (cc *callCrypto) rehello() {
+	_, _, id := cc.whoami()
+	cc.mu.Lock()
+	if cc.board == "" || id == nil {
+		cc.mu.Unlock()
+		return
+	}
+	hello := cc.helloLocked(id.idPriv, false)
+	cc.mu.Unlock()
+	cc.send([]outMsg{{data: hello}})
+}
+
 // end forgets the call's keys.
 func (cc *callCrypto) end() {
 	cc.mu.Lock()

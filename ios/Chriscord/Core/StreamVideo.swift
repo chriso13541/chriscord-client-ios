@@ -8,9 +8,13 @@ import SwiftUI
 /// iOS's decoder wants them length-prefixed (AVCC) with the stream's
 /// SPS and PPS in a format description. So each frame is rewritten that
 /// way and handed to an AVSampleBufferDisplayLayer, which decodes it on the
-/// phone's hardware decoder and shows it straight away — the picture's
-/// timing is the sharer's, as it arrives (the sound waits for it instead,
-/// see CallStore's StreamSinkBridge).
+/// phone's hardware decoder.
+///
+/// The sound is the clock (as on the desktop): each frame is stamped with
+/// when it was captured, and the layer's clock is kept at the capture time
+/// of the sound playing right now, so a frame shows the moment its sound
+/// plays — an early one waits, a late one shows straight away. With no
+/// sound (a share without any), frames show as they arrive.
 final class StreamVideo: @unchecked Sendable {
     let layer = AVSampleBufferDisplayLayer()
     /// The picture broke (the decoder failed): ask for a keyframe.
@@ -24,10 +28,36 @@ final class StreamVideo: @unchecked Sendable {
     private var pps = Data()
     private var waitKey = true
     private var shown = false
+    private var timebase: CMTimebase?
+    private var clockMs: Double?      // where the sound is (capture ms), when it was last set
+    private var clockAt = 0.0         // when that was (s, this phone)
 
     init() {
         layer.videoGravity = .resizeAspect
         layer.backgroundColor = UIColor.black.cgColor
+        var tb: CMTimebase?
+        CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &tb)
+        if let tb {
+            CMTimebaseSetRate(tb, rate: 1)
+            layer.controlTimebase = tb
+            timebase = tb
+        }
+    }
+
+    /// Where the stream's sound is playing (its capture time, ms): the
+    /// picture's clock follows it. Called as sound arrives.
+    func soundAt(_ capMs: Double) {
+        queue.async { [self] in
+            clockMs = capMs
+            clockAt = CACurrentMediaTime()
+            guard let timebase else { return }
+            let now = CMTimebaseGetTime(timebase).seconds * 1000
+            // Only nudged when it's drifted, so the picture's clock runs
+            // smoothly in between.
+            if !now.isFinite || abs(now - capMs) > 25 {
+                CMTimebaseSetTime(timebase, time: CMTime(seconds: capMs / 1000, preferredTimescale: 90_000))
+            }
+        }
     }
 
     /// Starts over (watching someone else, or after the picture broke).
@@ -38,15 +68,21 @@ final class StreamVideo: @unchecked Sendable {
             sps = Data(); pps = Data()
             waitKey = true
             shown = false
+            clockMs = nil
         }
     }
 
     /// One whole frame (Go's goroutine).
-    func push(_ au: Data, key: Bool) {
-        queue.async { [self] in decode(au, key: key) }
+    func push(_ au: Data, key: Bool, capMs: Double) {
+        queue.async { [self] in decode(au, key: key, capMs: capMs) }
     }
 
-    private func decode(_ au: Data, key: Bool) {
+    private func decode(_ au: Data, key: Bool, capMs: Double) {
+        // No sound for a second (none at all, or it stopped): the picture
+        // keeps its own time, shown as it comes.
+        if clockMs == nil || CACurrentMediaTime() - clockAt > 1, let timebase {
+            CMTimebaseSetTime(timebase, time: CMTime(seconds: capMs / 1000, preferredTimescale: 90_000))
+        }
         let renderer = layer.sampleBufferRenderer
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
             renderer.flush()
@@ -74,7 +110,7 @@ final class StreamVideo: @unchecked Sendable {
             sps = s; pps = p
             format = Self.makeFormat(sps: s, pps: p)
         }
-        guard let format, !body.isEmpty, let sample = Self.makeSample(body, format: format) else { return }
+        guard let format, !body.isEmpty, let sample = Self.makeSample(body, format: format, capMs: capMs) else { return }
         waitKey = false
         renderer.enqueue(sample)
         if !shown {
@@ -126,7 +162,7 @@ final class StreamVideo: @unchecked Sendable {
         return status == noErr ? fmt : nil
     }
 
-    static func makeSample(_ body: Data, format: CMVideoFormatDescription) -> CMSampleBuffer? {
+    static func makeSample(_ body: Data, format: CMVideoFormatDescription, capMs: Double) -> CMSampleBuffer? {
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: body.count,
@@ -138,19 +174,15 @@ final class StreamVideo: @unchecked Sendable {
         guard copied == noErr else { return nil }
         var sample: CMSampleBuffer?
         var size = body.count
+        // Shown when the layer's clock (the sound) reaches its capture time.
+        var timing = CMSampleTimingInfo(duration: .invalid,
+                                        presentationTimeStamp: CMTime(seconds: capMs / 1000, preferredTimescale: 90_000),
+                                        decodeTimeStamp: .invalid)
         guard CMSampleBufferCreateReady(
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format,
-            sampleCount: 1, sampleTimingEntryCount: 0, sampleTimingArray: nil,
+            sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
             sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample) == noErr,
               let sample else { return nil }
-        // Shown the moment it's decoded: no timeline to wait on.
-        if let atts = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
-           CFArrayGetCount(atts) > 0 {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(atts, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(dict,
-                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-        }
         return sample
     }
 }

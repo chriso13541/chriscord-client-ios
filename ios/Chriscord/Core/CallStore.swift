@@ -67,6 +67,7 @@ final class StreamSinkBridge: NSObject, ChriscordStreamSinkProtocol, @unchecked 
     private var audioLag: Double?
     private var packets = 0
     private var delay: Double = 0
+    private var offSince: Date?
 
     init(engine: VoiceEngine, video: StreamVideo) {
         self.engine = engine
@@ -77,7 +78,7 @@ final class StreamSinkBridge: NSObject, ChriscordStreamSinkProtocol, @unchecked 
     func watch(_ user: String?) {
         lock.lock()
         watching = user
-        videoLag = nil; audioLag = nil; packets = 0; delay = 0
+        videoLag = nil; audioLag = nil; packets = 0; delay = 0; offSince = nil
         lock.unlock()
     }
 
@@ -91,11 +92,11 @@ final class StreamSinkBridge: NSObject, ChriscordStreamSinkProtocol, @unchecked 
 
     func onStreamFrame(_ user: String?, frame: Data?, key: Bool, capMs: Double) {
         guard let user, let frame, isWatched(user) else { return }
-        video.push(frame, key: key)
+        video.push(frame, key: key, capMs: capMs)
         let lag = Self.nowMs() - capMs
         lock.lock()
-        // Smoothed, so one slow frame doesn't yank the sound around; a big
-        // jump (a new share, a reconnect) is taken as it is.
+        // Smoothed, so one slow frame doesn't count; a big jump (a new
+        // share, a reconnect) is taken as it is.
         if let v = videoLag, abs(v - lag) < 500 { videoLag = v * 0.9 + lag * 0.1 } else { videoLag = lag }
         lock.unlock()
     }
@@ -103,16 +104,33 @@ final class StreamSinkBridge: NSObject, ChriscordStreamSinkProtocol, @unchecked 
     func onStreamAudio(_ user: String?, opus: Data?, lost: Int, capMs: Double) {
         guard let user, let opus, !opus.isEmpty, isWatched(user) else { return }
         engine.receiveStream(user: user, opus: opus, lost: lost)
+        // The sound is the clock: where it's playing now is this packet's
+        // capture time, less what's still waiting ahead of it.
+        if let queued = engine.streamQueuedMs(user) {
+            video.soundAt(capMs + 20 - queued)
+        }
         let lag = Self.nowMs() - capMs
         lock.lock()
         if let a = audioLag, abs(a - lag) < 500 { audioLag = a * 0.95 + lag * 0.05 } else { audioLag = lag }
         packets += 1
         var apply: Double?
         if packets % 25 == 0, let v = videoLag, let a = audioLag {
-            // The picture shows as soon as it's decoded (~10 ms); the sound
-            // already waits at least 40 ms in its queue.
-            let want = max(0, min(400, (v + 10) - (a + 40)))
-            if abs(want - delay) > 15 { delay = want; apply = want }
+            // How far behind capture the sound should play so the picture
+            // (decoded in ~15 ms) has arrived by then. It only changes once
+            // that's settled somewhere clearly different for 3 s — never
+            // chasing one slow stretch — and the sound then eases there by
+            // playing a touch slower or faster (no jumps, no gaps).
+            let want = max(0, min(400, (v + 15) - (a + 40)))
+            if abs(want - delay) > 40 {
+                if offSince == nil { offSince = Date() }
+                if let since = offSince, Date().timeIntervalSince(since) > 3 {
+                    delay = want
+                    apply = want
+                    offSince = nil
+                }
+            } else {
+                offSince = nil
+            }
         }
         lock.unlock()
         if let apply { engine.setStreamDelay(apply, for: user) }

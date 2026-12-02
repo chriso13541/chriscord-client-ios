@@ -400,6 +400,9 @@ func (c *Client) startVoice(board string, others []string, reason string) error 
 	})
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		log.Printf("voice: connection %s", st)
+		if st == webrtc.PeerConnectionStateConnected && c.currentVoice() == s {
+			go c.callKeys.rehello()
+		}
 		if c.currentVoice() == s {
 			c.emit("voice_connection", map[string]string{"state": st.String()})
 		}

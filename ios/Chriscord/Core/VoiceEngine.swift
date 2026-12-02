@@ -307,6 +307,13 @@ final class VoiceEngine: @unchecked Sendable {
         lock.locked { remotes["screen:" + user]?.extra = extra }
     }
 
+    /// How much of a screen share's sound is waiting to play (ms): with the
+    /// capture time of the newest packet, where its sound is playing now —
+    /// the clock its picture follows.
+    func streamQueuedMs(_ user: String) -> Double? {
+        lock.locked { remotes["screen:" + user].map { $0.queuedMs } }
+    }
+
     private func decode(key: String, channels: Int, opus: Data, lost: Int) {
         let r: RemoteVoice? = lock.locked {
             if let r = remotes[key] { return r }
@@ -361,11 +368,22 @@ final class VoiceEngine: @unchecked Sendable {
         }
         if any {
             for i in 0..<n {
-                left[i] = max(-1, min(1, left[i]))
-                right[i] = max(-1, min(1, right[i]))
+                left[i] = Self.soften(left[i])
+                right[i] = Self.soften(right[i])
             }
         }
         return any
+    }
+
+    /// A soft limiter: below 0.8 untouched, above it eased towards 1 rather
+    /// than cut off flat. Hard clipping (several loud voices, a stream at
+    /// 200%) is what makes a short burst of static on a peak.
+    @inline(__always)
+    private static func soften(_ x: Float) -> Float {
+        let a = abs(x)
+        guard a > 0.8 else { return x }
+        let y = 0.8 + 0.2 * tanh((a - 0.8) / 0.2)
+        return x < 0 ? -y : y
     }
 
     // MARK: - The microphone
@@ -473,6 +491,9 @@ final class RemoteVoice {
     private var priming = true
     private var fade = 0  // frames left of a fade-in
     private var highFor = 0
+    private var frac = 0.0 // position between frames (a stream, playing a touch fast or slow)
+
+    var queuedMs: Double { (Double(count) - frac) / 48 }
 
     init?(channels: Int = 1) {
         var err: Int32 = 0
@@ -513,6 +534,7 @@ final class RemoteVoice {
     /// Adds up to n frames into left and right (a mono voice into both).
     /// true if anything played.
     func read(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count n: Int, volume: Float) -> Bool {
+        if channels == 2 { return readSteady(left: left, right: right, count: n, volume: volume) }
         if priming {
             guard count >= target else { return false }
             priming = false
@@ -553,6 +575,57 @@ final class RemoteVoice {
             sinceDry = 0
         }
         return take > 0
+    }
+}
+
+extension RemoteVoice {
+    /// A screen share's sound: the clock its picture follows, so it plays
+    /// steadily, never jumping. When it should be further behind or less far
+    /// (the delay changed, or the two computers' sound clocks drift apart)
+    /// it plays up to 3% slower or faster until it's there, which nobody
+    /// hears — the desktop's way (syncRate in voice.go). Only a real gap (no
+    /// sound arriving) makes it wait and start again.
+    fileprivate func readSteady(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count n: Int, volume: Float) -> Bool {
+        if priming {
+            guard count >= target else { return false }
+            priming = false
+            fade = 240
+            frac = 0
+        }
+        // Far too much waiting (a burst after a long stall): catch up now.
+        if count > target + 48 * 400 { skipSteady(to: target) }
+        let off = count - target
+        let rate = off > 48 * 15 ? 1.03 : (off < -48 * 15 ? 0.97 : 1.0)
+        var pos = frac
+        var made = 0
+        for i in 0..<n {
+            let i0 = Int(pos)
+            guard i0 + 1 < count else { break }
+            let t = Float(pos - Double(i0))
+            let a = ((head + i0) % Self.capacity) * 2
+            let b = ((head + i0 + 1) % Self.capacity) * 2
+            var g = volume
+            if fade > 0 { g *= Float(240 - fade) / 240; fade -= 1 }
+            left[i] += (ring[a] * (1 - t) + ring[b] * t) * g
+            right[i] += (ring[a + 1] * (1 - t) + ring[b + 1] * t) * g
+            pos += rate
+            made += 1
+        }
+        let used = min(Int(pos), count)
+        head = (head + used) % Self.capacity
+        count -= used
+        frac = pos - Double(Int(pos))
+        if made < n { priming = true } // nothing arriving: wait for a cushion again
+        return made > 0
+    }
+
+    private func skipSteady(to keep: Int) {
+        let drop = count - keep
+        guard drop > 0 else { return }
+        head = (head + drop) % Self.capacity
+        count = keep
+        fade = 240
+        frac = 0
     }
 }
 
