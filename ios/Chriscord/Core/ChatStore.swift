@@ -171,9 +171,17 @@ final class ChatStore {
     let core: Core
     /// Calls: who's in the voice channels, and the one you're in.
     let call: CallStore
+    /// The phone's network: Wi-Fi, mobile data or none, and when it changes.
+    let network = NetworkMonitor()
+    /// Lost the server connection and getting it back (the banner).
+    var reconnecting = false
     private let bridge = EventBridge()
     @ObservationIgnored private var wantConnected = false
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    /// Which reconnect run is current (a cancelled one mustn't clear the next).
+    @ObservationIgnored private var reconnectRun = 0
+    /// Try again now instead of finishing the back-off (the network changed).
+    @ObservationIgnored private var reconnectKick = false
     @ObservationIgnored private var typingTimers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var fileTasks: [String: Task<URL, Error>] = [:]
 
@@ -185,6 +193,12 @@ final class ChatStore {
         bridge.store = self
         core.c.setHandler(bridge)
         call.chat = self
+        // Attachments' chunks, still encrypted, kept once fetched: what's
+        // been loaded opens again without the network (core/chunkcache.go).
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        core.c.setCacheDir(caches.appendingPathComponent("chunks", isDirectory: true).path, limitMB: 0)
+        network.onChange = { [weak self] iface, cameBack in self?.networkChanged(iface, cameBack: cameBack) }
+        network.start()
     }
 
     // MARK: - Account
@@ -274,6 +288,7 @@ final class ChatStore {
         resumeTried = false
         wantConnected = false
         Keychain.deleteSeed()
+        core.c.clearAttachmentCache()
         core.c.forgetAccount()
         resetServerState()
         connectedDomain = nil
@@ -941,6 +956,9 @@ final class ChatStore {
     }
 
     private func resetServerState() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnecting = false
         call.serverGone()
         AvatarCache.shared.clear()
         serverAppearance = nil
@@ -1241,25 +1259,68 @@ final class ChatStore {
         reconnect(domain: domain)
     }
 
+    /// The phone's network changed (NetworkMonitor). The Go core drops what
+    /// was made on the old one and checks the server connection; if it's
+    /// already gone, reconnect now rather than at the end of the back-off.
+    private func networkChanged(_ iface: NetworkMonitor.Interface, cameBack: Bool) {
+        let core = self.core, name = iface.rawValue
+        Task.detached { core.c.networkChanged(name) }
+        guard iface != .none else { return }
+        VideoThumbs.shared.networkCameBack()
+        if wantConnected, let domain = connectedDomain, !core.c.isConnected(),
+           UIApplication.shared.applicationState == .active || call.inCall {
+            reconnect(domain: domain)
+        }
+    }
+
+    /// Gets back onto the server, trying until it works: at once, then
+    /// backing off to 15 s between tries — but straight away whenever the
+    /// network changes, and not at all while there isn't one. Resume reuses
+    /// the session when it can (one round trip), so on a weak signal it's
+    /// back in about a second.
     private func reconnect(domain: String) {
-        reconnectTask?.cancel()
+        if reconnectTask != nil {
+            reconnectKick = true // already at it: try again now
+            return
+        }
+        reconnectRun += 1
+        let run = reconnectRun
+        reconnecting = true
+        reconnectKick = false
         reconnectTask = Task { [weak self] in
-            var delay: UInt64 = 1
+            var delay = 0.5
             while !Task.isCancelled {
-                guard let self, self.wantConnected else { return }
+                guard let self, self.wantConnected else { break }
+                if !self.network.online {
+                    // No network: nothing to try with. Wait for it.
+                    await self.network.waitUntilOnline()
+                    continue
+                }
+                self.reconnectKick = false
                 let core = self.core
                 do {
-                    try await background { try core.c.connect(domain, serverKey: "") }
+                    try await background { try core.c.resume(domain) }
+                    guard !Task.isCancelled, self.wantConnected else { break }
+                    self.reconnecting = false
                     if let b = self.currentBoard { try? core.c.subscribe(b.id) }
                     self.call.serverReconnected() // back into the call, if you were in one
                     Task { await self.loadPlugins() }
                     try? await self.loadRooms()
-                    return
+                    break
                 } catch {
-                    try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
-                    delay = min(delay * 2, 30)
+                    print("reconnect: \(error.localizedDescription) — again in \(delay) s")
+                    // Sleep in small steps, so a network change cuts it short.
+                    var waited = 0.0
+                    while waited < delay && !self.reconnectKick && !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                        waited += 0.25
+                    }
+                    delay = min(delay * 2, 15)
                 }
             }
+            guard let self, self.reconnectRun == run else { return }
+            self.reconnectTask = nil
+            if !self.core.c.isConnected() { self.reconnecting = false }
         }
     }
 
@@ -1379,6 +1440,7 @@ final class ChatStore {
             UserDefaults.standard.removeObject(forKey: placeKey("lastServer"))
         case "disconnected":
             if call.inCall { call.connection = "reconnecting" }
+            if wantConnected { reconnecting = true }
             // In a call, also from the background (the call keeps the app awake).
             if wantConnected, let domain = connectedDomain,
                UIApplication.shared.applicationState == .active || call.inCall {

@@ -122,7 +122,8 @@ Works:
   - Calls are encrypted end to end exactly as on the desktop, and the two hear each other: per-sender keys swapped over X25519 + ML-KEM-768, signed hellos, a new key whenever someone joins or leaves, and replay protection. The encryption sheet (the lock button, or the channel name) shows the call code to compare out loud, and each person's state: encrypted, swapping keys, needs updating, not on the member list, or **identity key changed**.
   - The phone checks the server's **signed member list** itself (`roster.go`, now on the phone too), like the desktop, and only hands its call key to people the list lets into that channel. A server can't slip a listener in. If the server has no member list, or it doesn't check out, nobody gets the phone's key: you can hear the call, and the call screen says why nobody can hear you.
   - The call keeps going with the app in the background or the screen locked. iOS shows the microphone in use.
-  - If the connection drops (the network changes, say), the call rebuilds itself. If the server connection drops, the app reconnects and rejoins.
+  - If the connection drops (the network changes, say), the call rebuilds itself. If the server connection drops, the app reconnects and rejoins. Switching between Wi-Fi and mobile data is noticed straight away rather than after a timeout (see **On the move**).
+  - Your voice carries Opus' forward error correction: each packet has a rough copy of the one before, so a packet lost on a weak signal is rebuilt rather than guessed. Incoming voices use it too when the sender includes it.
 - The app is laid out like Discord's. The chat fills the screen; swipe right anywhere (or tap the menu button) to slide it aside and see the drawer: your servers down the left, and the channels of the server you're in. The drawer fills the whole screen; tap a channel (or swipe left) to go back to the chat.
   - When the app opens it joins your **auto-join** server if you've set one, otherwise the server you were in last time, and opens the channel you were last in there. If you left the server before closing the app, it opens on the drawer with nothing joined.
   - **Auto-join** works like the desktop's bolt: one server per account, saved on this iPhone. Hold a server's icon (or tap its name above the channels) for its options: auto-join, your own theme there, or removing it from the list. A bolt on its icon shows which one it is.
@@ -161,7 +162,7 @@ Works:
 - Replies, and showing reactions.
 - Decrypting messages and checking signatures (forged or unreadable messages are flagged).
 - Sending encrypted, signed messages.
-- Reconnecting when the app comes back from the background.
+- Reconnecting when the app comes back from the background, or when the network changes (see **On the move** below).
 
 Deliberately **desktop-only for now**:
 - **Starting a channel's key.** In a brand-new channel, or right after someone loses access, the phone refuses to send. It tells you to send one message from the desktop first. Making a new key generation needs the signed member list (`roster.go`), which isn't ported yet. The phone never falls back to sending plaintext.
@@ -171,6 +172,23 @@ Deliberately **desktop-only for now**:
 - Proposing or approving member-list changes, and joining with a signed invite. The phone only reads the list.
 - Bot and plugin labels, custom emoji images, link previews, presence, notifications.
 - Uploading phone-side changes (like a new picture) to your chriscord.app vault. The servers get the new picture; the vault doesn't yet.
+
+## On the move
+
+A phone switches networks all the time: Wi-Fi to mobile data walking out of the house, Wi-Fi Assist flipping between them, no signal in a lift. Every connection made on the old network quietly stops working, and nothing says so until a timeout notices. So:
+
+- **The app watches the network** (`Core/NetworkMonitor.swift`, iOS's NWPathMonitor) and tells the Go core the moment the way out changes (`core/netwatch.go`). The core:
+  - drops idle HTTP connections made on the old network (reusing one used to hang forever: the black video with a greyed-out play button);
+  - pings the server connection. If nothing comes back within 3 s it's closed there and then, and the app reconnects at once instead of 15 s later when the heartbeat would have noticed;
+  - if the server connection survived but a call's sound was going out through an address the phone no longer has, rebuilds the call's connection straight away instead of waiting ~10 s for it to be declared failed. A call whose path still works is left alone.
+- **Reconnecting is quick.** `Resume` reopens the server connection with the session the phone already has (one round trip instead of the challenge, join and server info), and falls back to signing in again if the server doesn't know the session any more. Retries start at half a second and back off to 15 s, but go again at once whenever the network changes, and wait (rather than burning tries) while there's no network at all.
+- **A banner** at the top says "Reconnecting…" or "No connection — waiting for the network" while the server connection's down. It waits a second before showing, so a quick switch doesn't flash it.
+- **Every request has timeouts now.** Connecting gives up after 8 s, the server must start answering within 15–20 s, and a download that delivers nothing for 15 s is dropped and retried.
+- **Attachments survive network changes** (`core/stream.go`):
+  - A fetch that breaks off is retried from the 64 KB chunk it got to, straight away when the network changes, else with a short back-off, for up to 45 s before the player is told. The local server answers the player at once and sends the bytes as they arrive, so to AVPlayer a network switch is a buffering pause.
+  - If the player still gives up (no network for longer than that, say), the viewer shows "Waiting for the network…", then gives it a fresh copy of the video at the same point once there's a network again.
+  - Anything that couldn't load for lack of network (picture, video frame, text or PDF preview) tries again when the network comes back.
+- **What you've loaded opens without the network** (`core/chunkcache.go`). Every chunk fetched is kept in the app's Caches folder exactly as the server stores it, still encrypted (its key only lives in memory, inside the decrypted message). A video played on Wi-Fi plays again on mobile data or with no signal, scrubbing back is instant, and a download that broke off resumes. Damaged chunks are thrown away and fetched again. It's limited to 1 GB, least recently used first, and iOS may empty it when space is short. Signing out of the account clears it.
 
 ## Look and feel
 
@@ -189,6 +207,7 @@ The work is split the same way as chat:
 - **Swift** (`Core/VoiceEngine.swift`) does the sound. AVAudioEngine records the microphone with voice processing on. It's cut into 20 ms frames and encoded as Opus, and each packet goes to Go (`SendVoiceFrame`). Everyone else's decrypted Opus packets come back through `VoiceSink`. Each person gets a decoder and a small queue that waits for 60 ms before playing and skips a backlog after a network stall. A single source node mixes them all.
 - **RNNoise** is a local Swift package, `ios/Packages/RNNoise`: the desktop's `rnnoise/` files with `rnnoise.h` moved into `include/`. It's built optimised even in Debug. Each 20 ms frame goes through it as two of its 10 ms frames, so there's no extra delay.
 - **Screen shares**: `core/screenwatch.go` asks to watch (`voice_watch`) and puts the picture's packets back into whole frames (`core/videoframes.go`, the desktop's), opens them, and asks for a keyframe when the picture starts or breaks. It hands Swift Annex B H.264 frames and stereo Opus, each with its capture time. `Core/StreamVideo.swift` rewrites each frame for iOS's decoder (length-prefixed, with a format description from its SPS/PPS) and shows it in an AVSampleBufferDisplayLayer as soon as it's decoded. The engine plays the sound in stereo, held back to match. `Views/StreamViewer.swift` is the full-screen viewer.
+- **Opus settings** that need `opus_encoder_ctl` (a C variadic function, which Swift can't call) go through `ios/Packages/OpusTuning`, a few lines of C over the same libopus. It turns on in-band forward error correction.
 - **libopus** comes from the `swift-opus` Swift package (its `Copus` C module). Xcode fetches and builds it the first time you open the project after `xcodegen`. The Go core stays pure Go, so gomobile doesn't need a C library for iOS.
 
 `Core/CallStore.swift` is the call's state for the UI: who's in which voice channel, the call you're in, mute and deafen, and the encryption. `Views/CallViews.swift` is the drawer's voice channels, the call screen, the floating tile and the encryption sheet.
@@ -197,7 +216,8 @@ The work is split the same way as chat:
 
 The core runs a tiny HTTP server on 127.0.0.1, the same idea as the desktop's `/e2ee-file/` handler:
 - AVPlayer asks it for byte ranges.
-- It fetches only the encrypted 64 KB chunks covering each range, decrypts them, and passes them on.
+- It fetches only the encrypted 64 KB chunks covering each range (or reads them from the phone, if they've been fetched before), decrypts them, and passes them on.
+- A fetch that breaks off picks up from the chunk it reached (see **On the move**).
 - Each file gets a random, unguessable URL, because other apps on the phone can reach localhost too.
 
 ## Tests
@@ -210,7 +230,7 @@ CHRISCORD_TEST_SERVER=http://127.0.0.1:7070 CHRISCORD_TEST_KEY=<join key> \
   go test -tags integration -run Integration -v ./...
 ```
 
-`voice_test.go` checks the call encryption against values made by the desktop's own code (sealed frames, the call code, a wrapped key and a signed hello), and runs two apps through a whole key exchange, including someone the member list doesn't allow, who never gets a key. `voice_loopback_test.go` runs the phone's whole call path against a pretend server on this computer: offer, answer and ICE both ways, its sealed voice reaching the server, the other side's voice reaching Swift opened, and a renegotiation adding a third person without disturbing anyone already there. `roster_test.go` is the desktop's own tests for the signed member list.
+`voice_test.go` checks the call encryption against values made by the desktop's own code (sealed frames, the call code, a wrapped key and a signed hello), and runs two apps through a whole key exchange, including someone the member list doesn't allow, who never gets a key. `voice_loopback_test.go` runs the phone's whole call path against a pretend server on this computer: offer, answer and ICE both ways, its sealed voice reaching the server, the other side's voice reaching Swift opened, and a renegotiation adding a third person without disturbing anyone already there. `roster_test.go` is the desktop's own tests for the signed member list. `stream_net_test.go` checks attachments over a bad network: a connection that keeps breaking off, one that goes quiet, a file the server says is gone, playing from the phone with the server unreachable, fetching only the chunks the phone doesn't have, and a network change cutting a retry's wait short.
 
 The integration test needs a server with at least one text channel. It covers:
 - A "desktop" account and a "phone" account joining.

@@ -8,6 +8,7 @@ package chriscord
 // keeps them here under an id the Swift side asks for.
 
 import (
+	"context"
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/binary"
@@ -135,29 +136,17 @@ func (c *Client) registerPlainFile(url string) string {
 
 // SaveFile downloads an attachment (by the id in Message.attachments)
 // and writes it, decrypted, to destPath. Blocks: call it off the main thread.
+//
+// Encrypted attachments go chunk by chunk (copyPlain, stream.go): pieces
+// already on the phone aren't fetched again, and a download the network
+// breaks picks up where it stopped instead of starting over.
 func (c *Client) SaveFile(id, destPath string) error {
 	e, ok := c.files.get(id)
 	if !ok {
 		return errors.New("that file isn't available — reopen the channel")
 	}
-	c.mu.Lock()
-	domain, token := c.domain, c.token
-	c.mu.Unlock()
-	if domain == "" {
+	if c.Domain() == "" {
 		return errors.New("not connected")
-	}
-	req, err := http.NewRequest("GET", normaliseHTTP(domain)+e.url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("X-Session-Token", token)
-	resp, err := fileHTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("couldn't download the file (HTTP %d)", resp.StatusCode)
 	}
 	os.MkdirAll(filepath.Dir(destPath), 0700)
 	tmp := destPath + ".part"
@@ -166,22 +155,54 @@ func (c *Client) SaveFile(id, destPath string) error {
 		return err
 	}
 	if e.aead != nil {
-		err = decryptFile(out, resp.Body, e.aead, e.size)
+		err = c.copyPlain(context.Background(), out, e, 0, e.size-1)
 	} else {
-		_, err = io.Copy(out, resp.Body)
+		err = c.savePlain(out, e.url)
 	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		os.Remove(tmp)
+		var he *httpError
+		if errors.As(err, &he) {
+			return fmt.Errorf("couldn't download the file (HTTP %d)", he.code)
+		}
 		return err
 	}
 	return os.Rename(tmp, destPath)
 }
 
-// No overall timeout: big videos take a while. Stalls still fail.
-var fileHTTP = &http.Client{}
+// savePlain downloads an unencrypted attachment (from before encryption).
+func (c *Client) savePlain(out io.Writer, path string) error {
+	c.mu.Lock()
+	domain, token := c.domain, c.token
+	c.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, "GET", normaliseHTTP(domain)+path, nil)
+	if err != nil {
+		cancel()
+		return err
+	}
+	req.Header.Set("X-Session-Token", token)
+	resp, err := downloadHTTP.Do(req)
+	if err != nil {
+		cancel()
+		return err
+	}
+	body := newStallReader(resp.Body, cancel, fetchStall)
+	defer body.Close()
+	if resp.StatusCode >= 400 {
+		return &httpError{resp.StatusCode, fmt.Sprintf("HTTP %d", resp.StatusCode)}
+	}
+	_, err = io.Copy(out, body)
+	return err
+}
+
+// Uploads: timeouts on connecting, cleared when the network changes
+// (netwatch.go). No limit on the answer: the server stores the whole file
+// before it replies. upload.go gives up on a stalled one itself.
+var fileHTTP = &http.Client{Transport: uploadTransport}
 
 // safeExt is the name's extension if it's a plain short one (".mp4"), else "".
 func safeExt(name string) string {

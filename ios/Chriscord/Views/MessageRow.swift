@@ -187,7 +187,8 @@ private struct MediaThumb: View {
             src.clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .onTapGesture(perform: onTap)
-        .task(id: attachment.id) {
+        // Again when the network comes back, if it hadn't loaded.
+        .task(id: "\(attachment.id ?? "")#\(thumbnail == nil ? store.network.generation : -1)") {
             guard thumbnail == nil else { return }
             if attachment.isVideo {
                 // A frame from it, read through the streaming server.

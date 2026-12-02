@@ -195,6 +195,8 @@ private struct VideoPage: View {
     @Environment(ChatStore.self) private var store
     @State private var player: AVPlayer?
     @State private var error: String?
+    /// The video stopped because the network did, and is being picked up again.
+    @State private var recovering = false
 
     var body: some View {
         ZStack {
@@ -205,32 +207,21 @@ private struct VideoPage: View {
             } else {
                 Spinner(size: 28, color: .white)
             }
-        }
-        .task(id: attachment.id) {
-            // Sound even with the silent switch on — but not in a call, whose
-            // audio session (microphone, echo cancelling) mustn't be changed.
-            if !store.call.inCall { try? AVAudioSession.sharedInstance().setCategory(.playback) }
-            do {
-                let url = try store.streamURL(for: attachment)
-                let p = AVPlayer(url: url)
-                player = p
-                if isCurrent { p.play() }
-                // If streaming doesn't work out, download it and play that.
-                guard let item = p.currentItem else { return }
-                for await status in item.publisher(for: \.status).values {
-                    if status == .readyToPlay { return }
-                    if status == .failed {
-                        print("video: streaming failed (\(item.error?.localizedDescription ?? "?")), downloading instead")
-                        break
-                    }
+            if recovering {
+                HStack(spacing: 8) {
+                    Spinner(size: 14, color: .white)
+                    Text(store.network.online ? "Reconnecting…" : "Waiting for the network…")
+                        .font(.footnote.weight(.semibold))
                 }
-                let local = try await store.fileURL(for: attachment)
-                p.replaceCurrentItem(with: AVPlayerItem(url: local))
-                if isCurrent { p.play() }
-            } catch {
-                self.error = error.localizedDescription
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.black.opacity(0.6), in: Capsule())
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.2), value: recovering)
+        .task(id: attachment.id) { await play() }
         .onChange(of: isCurrent) { _, now in
             if now { player?.play() } else { player?.pause() }
         }
@@ -239,6 +230,105 @@ private struct VideoPage: View {
             player?.pause()
         }
         .onDisappear { player?.pause() }
+    }
+
+    /// Streams the video, and keeps it going when the network changes under
+    /// it. The Go core already retries a broken fetch for a while, and plays
+    /// what's been fetched before from the phone; if the player still gives
+    /// up (no network for longer than that, or iOS closed the local
+    /// server), it's given a fresh item where it was, once there's a
+    /// network again — rather than staying a black frame with a greyed-out
+    /// play button.
+    private func play() async {
+        // Sound even with the silent switch on — but not in a call, whose
+        // audio session (microphone, echo cancelling) mustn't be changed.
+        if !store.call.inCall { try? AVAudioSession.sharedInstance().setCategory(.playback) }
+        let p: AVPlayer
+        do {
+            p = AVPlayer(url: try store.streamURL(for: attachment))
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        player = p
+        if isCurrent { p.play() }
+        var everPlayed = false
+        var failures = 0
+        var resumeAt: CMTime? // where to pick up once a fresh item's ready
+        var fresh = true       // the item hasn't been ready yet
+        while !Task.isCancelled {
+            guard let item = p.currentItem else { return }
+            let ready = await Self.outcome(of: item, waitingForReady: fresh)
+            if Task.isCancelled { return }
+            if ready {
+                fresh = false
+                everPlayed = true
+                failures = 0
+                if let at = resumeAt {
+                    resumeAt = nil
+                    await p.seek(to: at, toleranceBefore: .zero, toleranceAfter: .positiveInfinity)
+                    if isCurrent { p.play() }
+                }
+                recovering = false
+                continue // now wait for it to fail
+            }
+            failures += 1
+            print("video: playback stopped (\(item.error?.localizedDescription ?? "?")), attempt \(failures)")
+            // Never played at all, with a working network: it's not the
+            // network, it's the stream (a format AVPlayer won't stream, say).
+            // Download it and play that, as before.
+            if !everPlayed, store.network.online, failures >= 2 {
+                recovering = false
+                do {
+                    let local = try await store.fileURL(for: attachment)
+                    p.replaceCurrentItem(with: AVPlayerItem(url: local))
+                    if isCurrent { p.play() }
+                } catch {
+                    self.error = error.localizedDescription
+                    player = nil
+                }
+                return
+            }
+            recovering = true
+            let at = resumeAt ?? p.currentTime() // (a fresh item that failed too hasn't moved)
+            await store.network.waitUntilOnline()
+            try? await Task.sleep(nanoseconds: UInt64(min(failures, 5)) * 700_000_000)
+            if Task.isCancelled { return }
+            guard let url = try? store.streamURL(for: attachment) else {
+                recovering = false
+                error = "This video isn’t available any more"
+                player = nil
+                return
+            }
+            if at.isValid, at.seconds > 0.5 { resumeAt = at }
+            p.replaceCurrentItem(with: AVPlayerItem(url: url))
+            fresh = true
+            if isCurrent && resumeAt == nil { p.play() }
+        }
+    }
+
+    /// Waits until the item can't go on — it failed, or gave up partway
+    /// through (false) — or, for one that hasn't been ready yet, until it's
+    /// ready to play (true).
+    private static func outcome(of item: AVPlayerItem, waitingForReady: Bool) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { @MainActor in
+                for await status in item.publisher(for: \.status).values {
+                    if status == .failed { return false }
+                    if status == .readyToPlay, waitingForReady { return true }
+                }
+                return false
+            }
+            group.addTask { @MainActor in
+                for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.failedToPlayToEndTimeNotification, object: item) {
+                    return false
+                }
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
     }
 }
 

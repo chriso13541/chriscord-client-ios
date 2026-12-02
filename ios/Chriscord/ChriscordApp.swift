@@ -78,6 +78,50 @@ struct RootView: View {
             }
         }
         .overlay(alignment: .top) { NoticeBanner() }
+        .overlay(alignment: .top) {
+            if store.phase == .ready { ConnectionBanner() }
+        }
+    }
+}
+
+/// "Reconnecting…" / "No connection" while the server connection's down —
+/// like Discord's bar. It waits a moment before showing, so a quick switch
+/// from Wi-Fi to mobile data that's back in a second doesn't flash it.
+struct ConnectionBanner: View {
+    @Environment(ChatStore.self) private var store
+    @State private var shown = false
+
+    private var text: String? {
+        guard store.connectedDomain != nil || store.reconnecting else { return nil }
+        if !store.network.online { return "No connection — waiting for the network" }
+        if store.reconnecting { return "Reconnecting…" }
+        return nil
+    }
+
+    var body: some View {
+        let p = store.palette
+        Group {
+            if shown, let text {
+                HStack(spacing: 8) {
+                    if store.network.online { Spinner(size: 13) }
+                    Text(text).font(.footnote.weight(.semibold))
+                }
+                .foregroundStyle(p.text)
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(p.bgLight, in: Capsule())
+                .overlay(Capsule().strokeBorder(p.border, lineWidth: 1))
+                .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+                .padding(.top, 4)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(false)
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: shown && text != nil)
+        .task(id: text) {
+            guard text != nil else { shown = false; return }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if !Task.isCancelled { shown = true }
+        }
     }
 }
 

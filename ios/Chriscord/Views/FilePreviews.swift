@@ -271,7 +271,8 @@ struct TextFileCard: View {
         .background(p.bgDarkest)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
-        .task(id: attachment.id) { await load() }
+        // Again when the network comes back, if it hadn't loaded.
+        .task(id: "\(attachment.id ?? "")#\(preview == nil ? store.network.generation : -1)") { await load() }
         .fullScreenCover(isPresented: $viewing) {
             if let preview { TextViewer(attachment: attachment, preview: preview) }
         }
@@ -282,6 +283,7 @@ struct TextFileCard: View {
         guard preview == nil else { return }
         do {
             let pv = try await TextPreviews.shared.load(attachment, store: store)
+            failed = false
             let colours = TextFiles.Colours(light: store.palette.isLight, text: store.palette.text)
             let ext = TextFiles.ext(attachment.name)
             // Only the start is needed here: highlight just that.
@@ -490,13 +492,15 @@ struct PdfCard: View {
         .background(p.bgMid)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
-        .task(id: attachment.id) {
+        // Again when the network comes back, if it hadn't loaded.
+        .task(id: "\(attachment.id ?? "")#\(page == nil ? store.network.generation : -1)") {
             guard page == nil else { return }
             do {
                 let r = try await PdfThumbs.shared.load(attachment, store: store)
                 page = r.image
                 pages = r.pages
                 url = r.url
+                failed = false
             } catch {
                 failed = true
             }
@@ -698,6 +702,12 @@ final class VideoThumbs {
     private var done: [String: UIImage] = [:]
     private var failed: Set<String> = []
     private var running: [String: Task<UIImage?, Never>] = [:]
+
+    /// The network's back (or switched): videos that couldn't be read
+    /// may well work now.
+    func networkCameBack() {
+        failed.removeAll()
+    }
 
     func thumbnail(for a: Attachment, store: ChatStore) async -> UIImage? {
         guard let id = a.id, !id.isEmpty else { return nil }

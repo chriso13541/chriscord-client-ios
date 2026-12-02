@@ -25,6 +25,11 @@ packages:
   # package (Packages/RNNoise).
   RNNoise:
     path: Packages/RNNoise
+  # Opus encoder settings (forward error correction) through a few lines
+  # of C, since Swift can't call opus_encoder_ctl. Uses the Opus package
+  # above, at the same revision.
+  OpusTuning:
+    path: Packages/OpusTuning
 targets:
   Chriscord:
     type: application
@@ -40,6 +45,8 @@ targets:
         product: Copus
       - package: RNNoise
         product: RNNoise
+      - package: OpusTuning
+        product: OpusTuning
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.generative-systems.chriscord

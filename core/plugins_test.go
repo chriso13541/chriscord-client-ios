@@ -127,7 +127,7 @@ func phoneOn(t *testing.T, f *fakePluginServer, pluginKey, kind string) (*Client
 	c.mu.Lock()
 	c.domain, c.token, c.username, c.ws = f.srv.URL, "t", "phone", conn
 	c.mu.Unlock()
-	go c.reader(conn)
+	go c.reader(conn, nil)
 	t.Cleanup(c.Disconnect)
 	return c, rec
 }

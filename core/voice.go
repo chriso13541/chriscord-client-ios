@@ -461,6 +461,59 @@ func (c *Client) startVoice(board string, others []string, reason string) error 
 	return nil
 }
 
+// voicePathGone says whether the call's connection can't survive a network
+// change by itself: it isn't connected, or the address it's sending from
+// (Wi-Fi's, say) isn't the phone's any more. ICE would notice in about 10 s
+// (SetICETimeouts); this lets the app rebuild the connection at once.
+// A path that's still there is left alone — rebuilding costs a short gap.
+func (c *Client) voicePathGone() bool {
+	s := c.currentVoice()
+	if s == nil {
+		return false
+	}
+	if s.pc.ConnectionState() != webrtc.PeerConnectionStateConnected {
+		return true
+	}
+	var local *webrtc.ICECandidate
+	for _, tr := range s.pc.GetTransceivers() {
+		snd := tr.Sender()
+		if snd == nil || snd.Transport() == nil {
+			continue
+		}
+		if p, err := snd.Transport().ICETransport().GetSelectedCandidatePair(); err == nil && p != nil && p.Local != nil {
+			local = p.Local
+			break
+		}
+	}
+	if local == nil {
+		return true
+	}
+	addr := local.Address
+	if local.Typ != webrtc.ICECandidateTypeHost && local.RelatedAddress != "" {
+		addr = local.RelatedAddress // a reflexive candidate: the address it went out from
+	}
+	return !haveLocalAddress(addr)
+}
+
+// haveLocalAddress: whether one of the phone's interfaces has this
+// address. Anything it can't tell about counts as yes (left to ICE).
+func haveLocalAddress(s string) bool {
+	want := net.ParseIP(s)
+	if want == nil || want.IsUnspecified() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return true
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(want) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) currentVoice() *voiceSession {
 	c.voiceMu.Lock()
 	defer c.voiceMu.Unlock()

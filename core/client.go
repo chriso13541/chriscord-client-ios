@@ -62,6 +62,7 @@ type Client struct {
 
 	mu       sync.Mutex
 	writeMu  sync.Mutex
+	connMu   sync.Mutex // one Connect / Resume at a time (the app may start one while another's waiting on the network)
 	id       *identity
 	handler  EventHandler
 	ws       *websocket.Conn
@@ -80,6 +81,14 @@ type Client struct {
 	cloudServer    string
 	approvalCancel chan struct{}
 
+	// The server connection's last sign of life (unix ns), and whether a
+	// network-change check is running (netwatch.go).
+	wsSeen  atomic.Int64
+	probing atomic.Bool
+
+	// Encrypted chunks of attachments already fetched (chunkcache.go).
+	chunks chunkCache
+
 	// Calls (voice.go): the connection, its encryption (voice_crypto.go)
 	// and the signed member list that decides who gets our call keys
 	// (roster_client.go).
@@ -94,7 +103,9 @@ type Client struct {
 	lanes         *laneClient // plugins (plugins.go)
 }
 
-var httpClient = &http.Client{Timeout: 20 * time.Second}
+// API requests: short, with a transport that gives up on dead connections
+// and is cleared when the network changes (netwatch.go).
+var httpClient = &http.Client{Timeout: 20 * time.Second, Transport: apiTransport}
 
 var wsDialer = &websocket.Dialer{
 	Proxy:            http.ProxyFromEnvironment,
@@ -380,6 +391,12 @@ func registeredAs(msg string) string {
 }
 
 func (c *Client) connect(domain, serverKey, invite string) error {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.connectLocked(domain, serverKey, invite)
+}
+
+func (c *Client) connectLocked(domain, serverKey, invite string) error {
 	c.mu.Lock()
 	id := c.id
 	c.mu.Unlock()
@@ -468,19 +485,69 @@ func (c *Client) connect(domain, serverKey, invite string) error {
 	if err != nil {
 		return fmt.Errorf("websocket failed: %w", err)
 	}
+	c.attach(id, prev, domain, join.Token, join.Username, conn, nil)
+	return nil
+}
+
+// attach makes conn the server connection and starts everything that runs
+// on it. first is a message already read from it (Resume), or nil.
+func (c *Client) attach(id *identity, prev, domain, token, username string, conn *websocket.Conn, first []byte) {
 	c.mu.Lock()
-	c.domain, c.token, c.username, c.ws, c.current = domain, join.Token, join.Username, conn, ""
+	c.domain, c.token, c.username, c.ws, c.current = domain, token, username, conn, ""
 	c.mu.Unlock()
-	c.e2.reset(domain + "|" + id.idHex)
+	c.e2.reset(domain + "|" + id.idHex) // the same server and account keeps its keys
 	if serverKeyOf(prev) != serverKeyOf(domain) {
 		c.callKeys.forget() // a different server: its calls are nothing to do with this one
 	}
 	c.roster.begin(domain, id.idHex)
 	c.presenceReset()
 	go c.e2.ensurePublished()
-	go c.reader(conn)
+	go c.reader(conn, first)
 	go c.lanes.begin(domain)
 	go c.sendProfileInfo()
+}
+
+// Resume gets back onto the server after the connection dropped (the
+// network changed, or the app was in the background). If it's the server
+// this client was last on, it reopens the connection with the session it
+// already has — one round trip instead of the challenge, the join and the
+// server info, which on mobile data with a weak signal is the difference
+// between a second and several. A session the server doesn't know any more
+// (or a different server) gets the full sign-in, as Connect.
+func (c *Client) Resume(domain string) error {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	c.mu.Lock()
+	id, cur, token, username := c.id, c.domain, c.token, c.username
+	c.mu.Unlock()
+	if id == nil {
+		return errors.New("unlock your account first")
+	}
+	if token == "" || cur == "" || serverKeyOf(cur) != serverKeyOf(domain) {
+		return c.connectLocked(domain, "", "")
+	}
+	c.Disconnect()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	wsURL := httpToWS(normaliseHTTP(cur)) + "/ws?token=" + url.QueryEscape(token) + "&status=online"
+	conn, _, err := wsDialer.DialContext(ctx, wsURL, nil)
+	if err != nil {
+		// Couldn't reach it at all: signing in from scratch wouldn't either.
+		return fmt.Errorf("websocket failed: %w", err)
+	}
+	// The server always sends the member list first. A session it doesn't
+	// know gets the socket closed without a word instead (it upgrades
+	// before it checks the token), which is how that's told apart.
+	_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	_, first, err := conn.ReadMessage()
+	if err != nil {
+		conn.Close()
+		log.Printf("resume: the server didn't take the old session (%v) — signing in again", err)
+		return c.connectLocked(domain, "", "")
+	}
+	log.Printf("resume: back on %s with the same session", cur)
+	c.attach(id, cur, cur, token, username, conn, first)
 	return nil
 }
 
@@ -677,8 +744,11 @@ type serverMsg struct {
 	Pinned          bool                         `json:"pinned"`
 }
 
-func (c *Client) reader(conn *websocket.Conn) {
-	alive := func() { _ = conn.SetReadDeadline(time.Now().Add(wsDeadAfter)) }
+func (c *Client) reader(conn *websocket.Conn, first []byte) {
+	alive := func() {
+		_ = conn.SetReadDeadline(time.Now().Add(wsDeadAfter))
+		c.wsSeen.Store(time.Now().UnixNano())
+	}
 	alive()
 	conn.SetPongHandler(func(string) error { alive(); return nil })
 	conn.SetPingHandler(func(d string) error {
@@ -718,85 +788,93 @@ func (c *Client) reader(conn *websocket.Conn) {
 		}
 	}()
 
+	if first != nil {
+		c.dispatch(first)
+	}
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			return
 		}
 		alive()
-		var m serverMsg
-		if err := json.Unmarshal(raw, &m); err != nil {
-			// Some shapes don't fit serverMsg; a call's key exchange must
-			// still get through.
-			var head struct {
-				Type string `json:"type"`
-			}
-			if json.Unmarshal(raw, &head) == nil && head.Type == "voice_e2ee" {
-				c.callKeys.handleMessage(raw)
-			} else if head.Type != "" {
-				c.pluginEvent(head.Type, raw)
-			}
-			continue
+		c.dispatch(raw)
+	}
+}
+
+// dispatch handles one message from the server.
+func (c *Client) dispatch(raw []byte) {
+	var m serverMsg
+	if err := json.Unmarshal(raw, &m); err != nil {
+		// Some shapes don't fit serverMsg; a call's key exchange must
+		// still get through.
+		var head struct {
+			Type string `json:"type"`
 		}
-		if c.handleVoice(m.Type, &m, raw) {
-			continue
+		if json.Unmarshal(raw, &head) == nil && head.Type == "voice_e2ee" {
+			c.callKeys.handleMessage(raw)
+		} else if head.Type != "" {
+			c.pluginEvent(head.Type, raw)
 		}
-		if c.pluginEvent(m.Type, raw) {
-			continue
+		return
+	}
+	if c.handleVoice(m.Type, &m, raw) {
+		return
+	}
+	if c.pluginEvent(m.Type, raw) {
+		return
+	}
+	switch m.Type {
+	case "history":
+		c.emit("history", map[string]interface{}{"board_id": m.BoardID, "messages": c.e2.openAll(m.Messages)})
+	case "message":
+		var w wireMessage
+		if json.Unmarshal(m.Data, &w) == nil {
+			c.emit("message", c.e2.open(w))
 		}
-		switch m.Type {
-		case "history":
-			c.emit("history", map[string]interface{}{"board_id": m.BoardID, "messages": c.e2.openAll(m.Messages)})
-		case "message":
-			var w wireMessage
-			if json.Unmarshal(m.Data, &w) == nil {
-				c.emit("message", c.e2.open(w))
-			}
-		case "message_edit":
-			text, state := c.e2.openEdit(m.ID, m.BoardID, m.Content)
-			c.emit("edit", map[string]string{"id": m.ID, "board_id": m.BoardID, "content": text, "e2ee": state})
-		case "message_delete":
-			c.emit("delete", map[string]string{"id": m.ID, "board_id": m.BoardID})
-		case "typing":
-			c.emit("typing", map[string]interface{}{"username": m.Username, "typing": m.Typing})
-		case "users":
-			c.presenceUsers(m) // opens everyone's encrypted status first (presence.go)
-		case "presence":
-			c.presenceBlob(m.Username, m.Conn, m.Blob)
-		case "presence_gone":
-			c.presenceGone(m.Username, m.Conn)
-		case "e2ee_changed":
-			c.e2.changed()
-			go c.lanes.keysChanged() // a plugin that just started may have published its key
-		case "roles_updated":
-			c.e2.changed()
-			c.emit("roles", struct{}{})
-		case "message_reaction":
-			c.emit("reaction", map[string]interface{}{"id": m.ID, "board_id": m.BoardID, "emoji": m.Emoji, "username": m.Username, "on": m.On})
-		case "message_pin":
-			c.emit("pin", map[string]interface{}{"id": m.ID, "board_id": m.BoardID, "pinned": m.Pinned})
-		case "server_updated":
-			c.emit("server_updated", struct{}{})
-		case "emojis_updated":
-			c.emit("emojis", struct{}{})
-		case "stickers_updated":
-			c.emit("stickers", struct{}{})
-		case "rooms_updated":
-			c.e2.changed()
-			c.emit("rooms", struct{}{})
-		case "history_changed":
-			c.resubscribe()
-		case "action_denied":
-			c.emit("denied", map[string]string{"message": m.Message})
-		case "pfp_request":
-			c.uploadPfp()
-		case "profile_request":
-			c.uploadProfile()
-		case "pfp_updated", "profile_updated":
-			c.emit("pfp_updated", map[string]string{"username": m.Username})
-		case "kicked":
-			c.emit("kicked", map[string]interface{}{"banned": m.Banned, "reason": m.Reason})
-		}
+	case "message_edit":
+		text, state := c.e2.openEdit(m.ID, m.BoardID, m.Content)
+		c.emit("edit", map[string]string{"id": m.ID, "board_id": m.BoardID, "content": text, "e2ee": state})
+	case "message_delete":
+		c.emit("delete", map[string]string{"id": m.ID, "board_id": m.BoardID})
+	case "typing":
+		c.emit("typing", map[string]interface{}{"username": m.Username, "typing": m.Typing})
+	case "users":
+		c.presenceUsers(m) // opens everyone's encrypted status first (presence.go)
+	case "presence":
+		c.presenceBlob(m.Username, m.Conn, m.Blob)
+	case "presence_gone":
+		c.presenceGone(m.Username, m.Conn)
+	case "e2ee_changed":
+		c.e2.changed()
+		go c.lanes.keysChanged() // a plugin that just started may have published its key
+	case "roles_updated":
+		c.e2.changed()
+		c.emit("roles", struct{}{})
+	case "message_reaction":
+		c.emit("reaction", map[string]interface{}{"id": m.ID, "board_id": m.BoardID, "emoji": m.Emoji, "username": m.Username, "on": m.On})
+	case "message_pin":
+		c.emit("pin", map[string]interface{}{"id": m.ID, "board_id": m.BoardID, "pinned": m.Pinned})
+	case "server_updated":
+		c.emit("server_updated", struct{}{})
+	case "emojis_updated":
+		c.emit("emojis", struct{}{})
+	case "stickers_updated":
+		c.emit("stickers", struct{}{})
+	case "rooms_updated":
+		c.e2.changed()
+		c.emit("rooms", struct{}{})
+	case "history_changed":
+		c.resubscribe()
+	case "action_denied":
+		c.emit("denied", map[string]string{"message": m.Message})
+	case "pfp_request":
+		c.uploadPfp()
+	case "profile_request":
+		c.uploadProfile()
+	case "pfp_updated", "profile_updated":
+		c.emit("pfp_updated", map[string]string{"username": m.Username})
+	case "kicked":
+		c.emit("kicked", map[string]interface{}{"banned": m.Banned, "reason": m.Reason})
 	}
 }
 

@@ -777,6 +777,7 @@ final class CallStore {
     /// the call when it went, so join it again.
     func serverReconnected() {
         guard let b = boardID else { return }
+        reconnectTask?.cancel() // a rebuild started before the server connection went: this replaces it
         connection = "reconnecting"
         core.c.setVoiceMuted(muted || deafened)
         core.c.setVoiceDeafened(deafened)
@@ -946,6 +947,11 @@ final class CallStore {
             endLocal(sound: false)
             start(board)
             if let by = d["by"], !by.isEmpty { chat?.notice = "\(chat?.displayName(by) ?? by) moved you to \(board.name)" }
+        case "voice_restart":
+            // The network changed under the call and its sound was going
+            // out the old way (core/netwatch.go): rebuild it now rather than
+            // waiting ~10 s for the connection to be declared failed.
+            if inCall { reconnectSoon(after: 0) }
         case "voice_error":
             chat?.notice = [String: String].decode(payload)?["message"]
         default:
@@ -955,14 +961,18 @@ final class CallStore {
     }
 
     /// The call's connection failed (the network changed, say): rebuild it
-    /// in place after a moment, as the desktop does.
-    private func reconnectSoon() {
+    /// in place after a moment, as the desktop does. The server takes the
+    /// fresh offer as a refresh: you stay in the call the whole time, and
+    /// nobody else's keys change.
+    private func reconnectSoon(after seconds: Double = 1) {
         reconnectTask?.cancel()
         guard let b = boardID else { return }
         connection = "reconnecting"
         let core = self.core
         reconnectTask = Task {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if seconds > 0 { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+            // No network at all: nothing to rebuild with yet.
+            if let net = self.chat?.network { await net.waitUntilOnline() }
             guard !Task.isCancelled, self.boardID == b else { return }
             let others = self.othersJSON(b)
             _ = try? await background { try core.c.reconnectVoice(others) }

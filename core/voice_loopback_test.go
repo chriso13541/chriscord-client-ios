@@ -149,7 +149,7 @@ func TestVoiceLoopback(t *testing.T) {
 	c.mu.Lock()
 	c.id, c.username, c.domain, c.ws = id, "alice", hs.URL, conn
 	c.mu.Unlock()
-	go c.reader(conn)
+	go c.reader(conn, nil)
 	defer c.Disconnect()
 
 	var got sync.Map

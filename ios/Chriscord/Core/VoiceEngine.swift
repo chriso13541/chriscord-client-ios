@@ -2,6 +2,7 @@ import AVFoundation
 import QuartzCore
 import Copus   // libopus, from the swift-opus package (project.yml)
 import RNNoise // noise suppression, Packages/RNNoise (the desktop's)
+import OpusTuning // Opus settings Swift can't reach itself, Packages/OpusTuning
 import os
 
 /// The sound side of a call: the microphone in, everyone else out. The Go
@@ -116,6 +117,11 @@ final class VoiceEngine: @unchecked Sendable {
         var err: Int32 = 0
         encoder = opus_encoder_create(Int32(Self.sampleRate), 1, OPUS_APPLICATION_VOIP, &err)
         if err != OPUS_OK { encoder = nil }
+        // Forward error correction: each packet also carries a rough copy of
+        // the one before it, so when mobile data drops a packet the other
+        // end rebuilds it instead of guessing (see decode). Tuned for ~10%
+        // loss — a weak signal's, not Wi-Fi's — which costs a few kbit/s.
+        if let encoder { _ = chriscord_opus_tune(encoder, 1, 10) }
         for name in ["join", "leave", "mute", "unmute", "deafen", "undeafen"] {
             if let url = Bundle.main.url(forResource: name, withExtension: "wav"),
                let samples = Self.load(url) {
@@ -416,12 +422,29 @@ final class VoiceEngine: @unchecked Sendable {
         r.decodeLock.lock()
         defer { r.decodeLock.unlock() }
         if lost > 0, lost <= 5 {
-            for _ in 0..<lost {
+            // All but the last missing packet: Opus' concealment (a smear
+            // rather than a click). The last one is rebuilt from the copy
+            // of it inside this packet (Opus' in-band FEC, which the phone
+            // now sends), which sounds far closer to what was said. From a
+            // sender that doesn't include the copy, it's concealed instead.
+            for _ in 0..<(lost - 1) {
                 let n = r.scratch.withUnsafeMutableBufferPointer {
                     opus_decode_float(r.decoder, nil, 0, $0.baseAddress!, Int32(Self.frame), 0)
                 }
                 if n > 0 { push(r, frames: Int(n)) }
             }
+            var n = opus.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int32 in
+                guard let p = raw.bindMemory(to: UInt8.self).baseAddress else { return -1 }
+                return r.scratch.withUnsafeMutableBufferPointer {
+                    opus_decode_float(r.decoder, p, Int32(raw.count), $0.baseAddress!, Int32(Self.frame), 1)
+                }
+            }
+            if n <= 0 {
+                n = r.scratch.withUnsafeMutableBufferPointer {
+                    opus_decode_float(r.decoder, nil, 0, $0.baseAddress!, Int32(Self.frame), 0)
+                }
+            }
+            if n > 0 { push(r, frames: Int(n)) }
         }
         let n = opus.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int32 in
             guard let p = raw.bindMemory(to: UInt8.self).baseAddress else { return -1 }

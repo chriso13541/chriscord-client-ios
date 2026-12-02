@@ -9,8 +9,19 @@ package chriscord
 //
 // Each file gets an unguessable URL (other apps on the phone can reach
 // localhost too), and the server only listens on the loopback address.
+//
+// On a phone the network under a download can change or vanish at any
+// moment, so (copyPlain):
+//   - chunks already fetched come from the phone (chunkcache.go);
+//   - every fetch has timeouts, and one that goes quiet for fetchStall is
+//     dropped rather than left hanging;
+//   - a fetch that fails or breaks off is retried from the chunk it got to
+//     (straight away when the network changes, else with a short back-off)
+//     for up to fetchPatience, so a switch from Wi-Fi to mobile data is a
+//     pause in the video, not a dead player.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -22,14 +33,29 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
+	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
+// (Variables so the tests can shorten them.)
+var (
+	// How long one read keeps trying to fetch a piece of a file while the
+	// network won't deliver it, before giving up.
+	fetchPatience = 45 * time.Second
+	// A fetch that delivers nothing for this long is taken for dead.
+	fetchStall = 15 * time.Second
+)
+
+// Downloads: timeouts on connecting and on the server answering, and
+// cleared when the network changes (netwatch.go). No overall limit — a big
+// video takes as long as it takes — but stalls fail (stallReader).
+var downloadHTTP = &http.Client{Transport: downloadTransport}
+
 type streamServer struct {
 	mu     sync.Mutex
 	ln     net.Listener
+	port   int               // kept, so URLs already handed out work again after a restart
 	tokens map[string]string // url token → file id
 	byID   map[string]string // file id → token
 }
@@ -44,12 +70,25 @@ func (c *Client) StreamURL(id string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ln == nil {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		// The same port as before if it's free: iOS can close the listener
+		// while the app's in the background, and a player may still hold a
+		// URL from before.
+		var ln net.Listener
+		var err error
+		if s.port != 0 {
+			ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.port))
+		}
+		if ln == nil {
+			ln, err = net.Listen("tcp", "127.0.0.1:0")
+		}
 		if err != nil {
 			return "", err
 		}
 		s.ln = ln
-		s.tokens, s.byID = map[string]string{}, map[string]string{}
+		s.port = ln.Addr().(*net.TCPAddr).Port
+		if s.tokens == nil {
+			s.tokens, s.byID = map[string]string{}, map[string]string{}
+		}
 		go func() {
 			err := http.Serve(ln, http.HandlerFunc(c.serveStream))
 			log.Printf("stream server stopped: %v", err)
@@ -100,17 +139,9 @@ func (c *Client) serveStream(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	first, last := from/fileChunk, to/fileChunk
-	stride := int64(fileChunk + chacha20poly1305.Overhead)
-	cStart := fileHeaderLen + first*stride
-	cEnd := min(fileHeaderLen+(last+1)*stride, fileCipherSize(size)) - 1
-	body, err := c.fetchRange(e.url, cStart, cEnd)
-	if err != nil {
-		log.Printf("stream %s: %v", e.url, err)
-		http.Error(w, "couldn't fetch the file", http.StatusBadGateway)
-		return
-	}
-	defer body.Close()
+	// The answer starts at once (the size is known), and the bytes follow
+	// as they're fetched: AVPlayer waits for a slow body far more patiently
+	// than for headers, so a network change mid-video is a buffering pause.
 	h.Set("Content-Length", strconv.FormatInt(to-from+1, 10))
 	if ranged {
 		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, size))
@@ -121,47 +152,241 @@ func (c *Client) serveStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	if err := decryptChunks(w, body, e.aead, size, first, last, from, to); err != nil &&
-		!errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) { // the player hanging up is normal
-		log.Printf("stream %s: %v", e.url, err)
+	pw := &playerWriter{w: w}
+	if err := c.copyPlain(r.Context(), pw, e, from, to); err != nil {
+		if r.Context().Err() == nil && !pw.failed {
+			log.Printf("stream %s: %v", e.url, err)
+		}
+		// Headers are gone already. Breaking the connection (rather than
+		// ending the body early) tells the player the answer was cut
+		// short, so it asks again instead of taking it as the file's end.
+		panic(http.ErrAbortHandler)
 	}
+}
+
+// playerWriter notes when the player's end failed (it hung up, which is
+// normal: it has enough, or it's seeking).
+type playerWriter struct {
+	w      io.Writer
+	failed bool
+}
+
+func (p *playerWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if err != nil {
+		p.failed = true
+	}
+	return n, err
+}
+
+// copyPlain writes plaintext bytes from..to of an encrypted attachment.
+// Chunks come from the phone when they're kept there, the rest from the
+// server — fetched in runs, retried where they broke off — and are kept
+// as they arrive.
+func (c *Client) copyPlain(ctx context.Context, dst io.Writer, e fileEntry, from, to int64) error {
+	first, last := from/fileChunk, to/fileChunk
+	total := fileChunks(e.size)
+	key := c.cacheKey(e.url)
+	c.chunks.touch(key)
+	buf := make([]byte, fileChunk+chacha20poly1305.Overhead)
+	plain := make([]byte, 0, fileChunk)
+	var body io.ReadCloser
+	var at, end int64 // the chunk the open fetch is at, and the last it covers
+	defer func() {
+		if body != nil {
+			body.Close()
+		}
+	}()
+	var retry retrier
+	for i := first; i <= last; {
+		ct := buf[:chunkPlainLen(e.size, i)+chacha20poly1305.Overhead]
+		nonce := chunkNonce(i, i == total-1)
+		var err error
+		if body == nil && c.chunks.read(key, i, ct) {
+			if plain, err = e.aead.Open(plain[:0], nonce, ct, nil); err != nil {
+				c.chunks.drop(key, i) // damaged: fetch it again
+				continue
+			}
+		} else {
+			if body == nil || at != i {
+				if body != nil {
+					body.Close()
+					body = nil
+				}
+				// The run of chunks from here that aren't kept yet.
+				end = i
+				for end < last && !c.chunks.has(key, end+1) {
+					end++
+				}
+				if body, err = c.fetchChunks(ctx, e, i, end); err != nil {
+					body = nil
+					if werr := retry.wait(ctx, err); werr != nil {
+						return werr
+					}
+					continue
+				}
+				at = i
+			}
+			if _, err = io.ReadFull(body, ct); err != nil {
+				body.Close()
+				body = nil
+				if werr := retry.wait(ctx, fmt.Errorf("reading chunk %d: %w", i, err)); werr != nil {
+					return werr
+				}
+				continue
+			}
+			at++
+			if at > end {
+				body.Close()
+				body = nil
+			}
+			if plain, err = e.aead.Open(plain[:0], nonce, ct, nil); err != nil {
+				return fmt.Errorf("chunk %d didn't decrypt (tampered with?)", i)
+			}
+			c.chunks.put(key, i, ct)
+		}
+		retry.ok()
+		start, stop := i*fileChunk, i*fileChunk+int64(len(plain))
+		lo, hi := max(start, from), min(stop, to+1)
+		if lo < hi {
+			if _, err := dst.Write(plain[lo-start : hi-start]); err != nil {
+				return err
+			}
+		}
+		i++
+	}
+	return nil
+}
+
+// fetchChunks fetches encrypted chunks first..last of an attachment.
+func (c *Client) fetchChunks(ctx context.Context, e fileEntry, first, last int64) (io.ReadCloser, error) {
+	stride := int64(fileChunk + chacha20poly1305.Overhead)
+	from := fileHeaderLen + first*stride
+	to := min(fileHeaderLen+(last+1)*stride, fileCipherSize(e.size)) - 1
+	return c.fetchRange(ctx, e.url, from, to)
 }
 
 func fileCipherSize(size int64) int64 {
 	return fileHeaderLen + size + chacha20poly1305.Overhead*fileChunks(size)
 }
 
-// fetchRange gets bytes from..to (inclusive) of a blob on the server.
-func (c *Client) fetchRange(path string, from, to int64) (io.ReadCloser, error) {
+// fetchRange gets bytes from..to (inclusive) of a blob on the server. The
+// session is read fresh each time, so a retry after the app signed in
+// again uses the new one.
+func (c *Client) fetchRange(ctx context.Context, path string, from, to int64) (io.ReadCloser, error) {
 	c.mu.Lock()
 	domain, token := c.domain, c.token
 	c.mu.Unlock()
 	if domain == "" {
 		return nil, errors.New("not connected")
 	}
-	req, err := http.NewRequest("GET", normaliseHTTP(domain)+path, nil)
+	ctx, cancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(ctx, "GET", normaliseHTTP(domain)+path, nil)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	req.Header.Set("X-Session-Token", token)
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, to))
-	resp, err := fileHTTP.Do(req)
+	resp, err := downloadHTTP.Do(req)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
+	body := newStallReader(resp.Body, cancel, fetchStall)
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
-		return resp.Body, nil
+		return body, nil
 	case http.StatusOK: // no Range support: skip to the start
-		if _, err := io.CopyN(io.Discard, resp.Body, from); err != nil {
-			resp.Body.Close()
+		if _, err := io.CopyN(io.Discard, body, from); err != nil {
+			body.Close()
 			return nil, err
 		}
-		return resp.Body, nil
+		return body, nil
 	default:
-		resp.Body.Close()
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		body.Close()
+		return nil, &httpError{resp.StatusCode, fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
+}
+
+// stallReader gives up on a download that stops delivering: a read that
+// waits longer than wait for bytes cancels the request. Only time spent
+// waiting in Read counts, so a player that's simply not asking for more
+// yet doesn't look like a stall.
+type stallReader struct {
+	rc     io.ReadCloser
+	cancel context.CancelFunc
+	timer  *time.Timer
+	wait   time.Duration
+}
+
+func newStallReader(rc io.ReadCloser, cancel context.CancelFunc, wait time.Duration) *stallReader {
+	t := time.AfterFunc(time.Hour, cancel)
+	t.Stop()
+	return &stallReader{rc: rc, cancel: cancel, timer: t, wait: wait}
+}
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	s.timer.Reset(s.wait)
+	n, err := s.rc.Read(p)
+	s.timer.Stop()
+	return n, err
+}
+
+func (s *stallReader) Close() error {
+	s.timer.Stop()
+	s.cancel()
+	return s.rc.Close()
+}
+
+// retrier paces retries of a failing fetch: soon at first, backing off to
+// 4 s, at once when the network changes, and giving up after
+// fetchPatience without any progress.
+type retrier struct {
+	since time.Time
+	n     int
+}
+
+func (r *retrier) ok() { r.since, r.n = time.Time{}, 0 }
+
+// wait returns nil when it's time to try again, or the error to give up with.
+func (r *retrier) wait(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !retryable(err) {
+		return err
+	}
+	now := time.Now()
+	if r.since.IsZero() {
+		r.since = now
+	}
+	if now.Sub(r.since) > fetchPatience {
+		return err
+	}
+	d := min(time.Duration(250<<min(r.n, 4))*time.Millisecond, 4*time.Second)
+	r.n++
+	log.Printf("download: %v — trying again in %v", err, d)
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+	case <-networkWoke():
+	}
+	return nil
+}
+
+// retryable: whether trying the same fetch again could work. The server
+// saying no for good (gone, forbidden) can't; anything about the network
+// can, and so can a session that's being renewed (401) or a busy server.
+func retryable(err error) bool {
+	var he *httpError
+	if errors.As(err, &he) {
+		return he.code == 401 || he.code == 408 || he.code == 429 || he.code >= 500
+	}
+	return true
 }
 
 // decryptChunks writes plaintext bytes from..to of chunks first..last
