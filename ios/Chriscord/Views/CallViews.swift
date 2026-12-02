@@ -144,6 +144,11 @@ struct CallOverlay: View {
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.presented)
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.inCall)
+        // The whole screen, even with nothing in it (no call): the modals
+        // below are laid out in this view's size, and an empty ZStack has
+        // none, which squeezed them into a sliver. Empty space takes no
+        // touches, so the app underneath still works.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .chriscordModal(
             isPresented: Binding(get: { call.micExplain },
                                  set: { call.micExplain = $0; if !$0 { call.micPromptClosed() } }),
