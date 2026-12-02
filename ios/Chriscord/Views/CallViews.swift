@@ -266,6 +266,7 @@ struct CallScreen: View {
             .buttonStyle(ChromePressStyle())
             .accessibilityHint("Shows the call's encryption")
             Spacer(minLength: 0)
+            NoiseButton()
             AudioRouteButton()
         }
         .padding(.horizontal, 14)
@@ -485,6 +486,29 @@ private struct ControlButton: View {
         .buttonStyle(ChromePressStyle())
         .accessibilityLabel(label)
         .animation(.spring(response: 0.25, dampingFraction: 0.7), value: style)
+    }
+}
+
+/// Noise suppression (RNNoise), like the desktop's call button: lit while
+/// it's on. Tap to switch it; hold your own tile for what it does.
+private struct NoiseButton: View {
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let call = store.call
+        let p = store.palette
+        let on = call.noiseSuppression
+        Button { call.setNoiseSuppression(!on, announce: true) } label: {
+            Icon("graphic_eq", size: 22)
+                .foregroundStyle(on ? .white : p.textMuted)
+                .frame(width: 40, height: 40)
+                .background(on ? p.accent : p.bgMid, in: Circle())
+                .overlay(Circle().strokeBorder(on ? .clear : p.border, lineWidth: 1))
+        }
+        .buttonStyle(ChromePressStyle())
+        .accessibilityLabel("Noise suppression")
+        .accessibilityValue(on ? "on" : "off")
+        .animation(.easeOut(duration: 0.15), value: on)
     }
 }
 
@@ -761,10 +785,22 @@ struct CallUserSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if me {
-                        FieldNote("Your microphone's level is kept steady by iOS's call processing. Your mute and deafen are along the bottom of the call.")
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 10) {
+                            ToggleRow(label: "Noise suppression",
+                                      isOn: Binding(get: { call.noiseSuppression }, set: { call.setNoiseSuppression($0) }),
+                                      detail: "Takes background noise (fans, keyboards, hum, traffic) out of your microphone, so people only hear your voice. It runs on this iPhone, before your voice is encrypted.")
+                            HStack(spacing: 4) {
+                                Text("Powered by")
+                                Text("RNNoise").fontWeight(.bold)
+                            }
+                            .font(.caption)
+                            .foregroundStyle(p.textMuted)
+                            Rectangle().fill(p.border).frame(height: 1)
+                            FieldNote("Your microphone's level is kept steady by iOS's call processing. Your mute and deafen are along the bottom of the call.")
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
                     } else {
                         audioCard
                     }

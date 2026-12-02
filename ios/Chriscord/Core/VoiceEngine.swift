@@ -1,5 +1,6 @@
 import AVFoundation
 import Copus   // libopus, from the swift-opus package (project.yml)
+import RNNoise // noise suppression, Packages/RNNoise (the desktop's)
 import os
 
 /// The sound side of a call: the microphone in, everyone else out. The Go
@@ -9,6 +10,8 @@ import os
 /// - Microphone: AVAudioEngine with iOS's voice processing on (echo
 ///   cancelling, noise suppression and level, the same processing FaceTime
 ///   uses), turned into 48 kHz mono, cut into 20 ms frames, gated by the
+///   cleaned by RNNoise when noise suppression is on (as the desktop,
+///   before anything else looks at it), gated by the
 ///   speaking detector (the desktop's automatic input sensitivity) and
 ///   encoded as Opus. Each packet goes to `onFrame` (→ Go → the call).
 /// - Speaker: each person's Opus packets arrive through `receive` and are
@@ -54,6 +57,7 @@ final class VoiceEngine: @unchecked Sendable {
     private var remotes: [String: RemoteVoice] = [:]
     private var _muted = false
     private var _deafened = false
+    private var _noiseSuppression = true
     private var volumes: [String: Float] = [:]
 
     // Microphone state, only touched on the tap thread.
@@ -63,6 +67,9 @@ final class VoiceEngine: @unchecked Sendable {
     private let gate = SpeakingGate()
     private var pcm = [Int16](repeating: 0, count: VoiceEngine.frame)
     private var packet = [UInt8](repeating: 0, count: 1500)
+    private var denoiser: OpaquePointer?   // RNNoise's state, made on first use
+    private var nsIn = [Float](repeating: 0, count: 480)
+    private var nsOut = [Float](repeating: 0, count: 480)
 
     private static let mono48k = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
                                                channels: 1, interleaved: false)!
@@ -83,6 +90,7 @@ final class VoiceEngine: @unchecked Sendable {
 
     deinit {
         if let encoder { opus_encoder_destroy(encoder) }
+        if let denoiser { rnnoise_destroy(denoiser) }
     }
 
     var muted: Bool {
@@ -93,6 +101,13 @@ final class VoiceEngine: @unchecked Sendable {
     var deafened: Bool {
         get { lock.locked { _deafened } }
         set { lock.locked { _deafened = newValue } }
+    }
+
+    /// RNNoise on your microphone (the desktop's noise suppression). Takes
+    /// effect from the next 20 ms frame.
+    var noiseSuppression: Bool {
+        get { lock.locked { _noiseSuppression } }
+        set { lock.locked { _noiseSuppression = newValue } }
     }
 
     /// How loud someone plays for you (1 = 100%, 0 = muted for you).
@@ -207,6 +222,10 @@ final class VoiceEngine: @unchecked Sendable {
         source = nil
         if engine.attachedNodes.contains(sfxPlayer) { engine.detach(sfxPlayer) }
         converter = nil
+        // A fresh one next call: RNNoise learns the room's noise as it
+        // listens, and the next call may be somewhere else.
+        if let denoiser { rnnoise_destroy(denoiser) }
+        denoiser = nil
         if gate.reset() { onSpeaking?(false) }
     }
 
@@ -339,12 +358,16 @@ final class VoiceEngine: @unchecked Sendable {
         }
     }
 
-    private func frame(_ samples: [Float]) {
+    private func frame(_ input: [Float]) {
         if muted {
             // A real mute: nothing is sent at all (as the desktop).
             if gate.reset() { onSpeaking?(false) }
             return
         }
+        var samples = input
+        // Background noise out first, so the speaking detection and
+        // everyone else only hear your voice.
+        if noiseSuppression { denoise(&samples) }
         let (open, changed) = gate.process(samples)
         if changed { onSpeaking?(open) }
         guard let encoder else { return }
@@ -359,6 +382,24 @@ final class VoiceEngine: @unchecked Sendable {
             }
         }
         if n > 0 { onFrame?(Data(packet[0..<Int(n)])) }
+    }
+}
+
+extension VoiceEngine {
+    /// RNNoise on one 20 ms frame: two of its 10 ms frames, so no extra
+    /// delay or resampling. It works on 16-bit-scaled samples (tap thread).
+    fileprivate func denoise(_ s: inout [Float]) {
+        if denoiser == nil { denoiser = rnnoise_create(nil) }
+        guard let st = denoiser else { return }
+        for off in stride(from: 0, to: s.count - 479, by: 480) {
+            for i in 0..<480 { nsIn[i] = s[off + i] * 32768 }
+            nsIn.withUnsafeBufferPointer { inp in
+                nsOut.withUnsafeMutableBufferPointer { outp in
+                    _ = rnnoise_process_frame(st, outp.baseAddress!, inp.baseAddress!)
+                }
+            }
+            for i in 0..<480 { s[off + i] = max(-1, min(1, nsOut[i] / 32768)) }
+        }
     }
 }
 

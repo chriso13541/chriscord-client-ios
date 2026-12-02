@@ -78,6 +78,8 @@ final class CallStore {
 
     var muted = UserDefaults.standard.bool(forKey: "voiceMuted")
     var deafened = UserDefaults.standard.bool(forKey: "voiceDeafened")
+    /// RNNoise on your microphone — on unless you turn it off, like the desktop.
+    var noiseSuppression = UserDefaults.standard.object(forKey: "noiseSuppression") as? Bool ?? true
 
     /// Per-person volume and mute, kept on this iPhone by username.
     var userAudio: [String: UserAudio] = {
@@ -130,7 +132,18 @@ final class CallStore {
         }
         engine.muted = muted
         engine.deafened = deafened
+        engine.noiseSuppression = noiseSuppression
         for (user, a) in userAudio { engine.setVolume(Float(a.muted ? 0 : a.volume), for: user) }
+    }
+
+    // MARK: - Noise suppression
+
+    func setNoiseSuppression(_ on: Bool, announce: Bool = false) {
+        noiseSuppression = on
+        engine.noiseSuppression = on
+        UserDefaults.standard.set(on, forKey: "noiseSuppression")
+        UISelectionFeedbackGenerator().selectionChanged()
+        if announce { chat?.notice = "Noise suppression \(on ? "on" : "off")" }
     }
 
     // MARK: - Per-person settings

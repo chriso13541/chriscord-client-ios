@@ -21,6 +21,10 @@ packages:
   Opus:
     url: https://github.com/alta/swift-opus
     revision: 6f3cb6bd3ffed1fe5f06d00a962d5c191a50daf8
+  # Noise suppression for the microphone: the desktop's RNNoise, as a local
+  # package (Packages/RNNoise).
+  RNNoise:
+    path: Packages/RNNoise
 targets:
   Chriscord:
     type: application
@@ -34,6 +38,8 @@ targets:
         embed: false
       - package: Opus
         product: Copus
+      - package: RNNoise
+        product: RNNoise
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.generative-systems.chriscord
