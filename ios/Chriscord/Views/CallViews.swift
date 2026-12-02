@@ -707,8 +707,10 @@ struct FloatingCallTile: View {
         GeometryReader { geo in
             let box = size(in: geo.size)
             let home = defaultCenter(box, in: geo.size)
-            // Kept on the screen when the tile changes shape.
-            let center = call.tileCenter.map { settle($0, box, in: geo.size) } ?? home
+            // Changing shape (a stream starting or ending), it stays against
+            // its side: the square call tile snaps back to the edge the
+            // wider stream reached, rather than floating where its middle was.
+            let center = call.tileCenter.map { settle($0, box, in: geo.size, toSide: true) } ?? home
             ZStack {
                 if streaming {
                     streamFace

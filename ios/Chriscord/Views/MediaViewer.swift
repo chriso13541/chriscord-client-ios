@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AVKit
+import MediaPlayer
 import Photos
 import Combine
 
@@ -53,6 +54,15 @@ struct MediaViewer: View {
         .navigationTransition(.zoom(sourceID: current.id ?? "", in: namespace))
         .sheet(item: $share) { ActivityView(items: [$0.url]) }
         .preferredColorScheme(.dark)
+        .onDisappear {
+            // Closed: nothing left on the lock screen, and other apps' sound
+            // can carry on (not in a call, which keeps its own audio session).
+            guard items.contains(where: \.isVideo) else { return }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            if !store.call.inCall {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
     }
 
     private var header: some View {
@@ -189,7 +199,7 @@ private struct VideoPage: View {
     var body: some View {
         ZStack {
             if let player {
-                VideoPlayer(player: player)
+                InAppVideoPlayer(player: player)
             } else if let error {
                 IconLabel(error, icon: "warning").foregroundStyle(.white.opacity(0.7)).padding()
             } else {
@@ -224,7 +234,31 @@ private struct VideoPage: View {
         .onChange(of: isCurrent) { _, now in
             if now { player?.play() } else { player?.pause() }
         }
+        // Videos only play in the app: leaving it pauses them.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            player?.pause()
+        }
         .onDisappear { player?.pause() }
+    }
+}
+
+/// The system video player, kept to the app: it doesn't put itself on the
+/// lock screen and Control Center ("Now Playing"), or float off into
+/// picture in picture.
+private struct InAppVideoPlayer: UIViewControllerRepresentable {
+    let player: AVPlayer
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let vc = AVPlayerViewController()
+        vc.updatesNowPlayingInfoCenter = false
+        vc.allowsPictureInPicturePlayback = false
+        vc.canStartPictureInPictureAutomaticallyFromInline = false
+        vc.player = player
+        return vc
+    }
+
+    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
+        if vc.player !== player { vc.player = player }
     }
 }
 

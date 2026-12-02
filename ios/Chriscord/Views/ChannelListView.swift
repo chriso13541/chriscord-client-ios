@@ -65,6 +65,10 @@ struct ChannelPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(p.bgDark)
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, style: .continuous))
+        // Down to the bottom of the screen, behind the home bar, rather
+        // than stopping short of it in a square edge. (The list still
+        // scrolls its last channel clear of the home bar.)
+        .ignoresSafeArea(.container, edges: .bottom)
     }
 
     /// Leave (hold), then the server's name: tap it for its options.

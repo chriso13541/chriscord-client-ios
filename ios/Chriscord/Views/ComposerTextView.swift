@@ -15,9 +15,10 @@ struct ComposerTextView: UIViewRepresentable {
     var placeholderColor: Color
     var tint: Color
     var maxLines = 6
-    /// False while the drawer's out: the box can't take the keyboard then.
-    /// (iOS gave focus back to it as the channel list finished sliding in,
-    /// bringing the keyboard back up after the swipe had put it away.)
+    /// False while something's over the chat (the drawer, the call screen):
+    /// the box gives up the keyboard and can't take it then. (iOS gave focus
+    /// back to it as the channel list finished sliding in, bringing the
+    /// keyboard back up after the swipe had put it away.)
     var canFocus = true
     var onPasteImages: ([PastedImage]) -> Void
 

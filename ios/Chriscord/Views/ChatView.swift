@@ -33,8 +33,8 @@ struct ChatView: View {
         // get laid out again mid-keystroke and jump off the screen.
         messageList
             .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-            .onChange(of: drawerShowing) { _, showing in
-                if showing { composerFocused = false }
+            .onChange(of: covered) { _, now in
+                if now { composerFocused = false }
             }
         .background(ThemeBackground(kind: .chat))
         // Chriscord's own header instead of iOS's glass bar.
@@ -126,6 +126,15 @@ struct ChatView: View {
         .padding(.vertical, 8)
         .background(store.palette.bgDark.opacity(store.appearance.image == nil ? 1 : 0.9).ignoresSafeArea(edges: .top))
         .overlay(alignment: .bottom) { Rectangle().fill(store.palette.border).frame(height: 1) }
+    }
+
+    /// Something you don't type into is over the chat, in the app's own
+    /// layout rather than a sheet (iOS puts the keyboard away for those by
+    /// itself): the drawer, the call screen, the microphone question. The
+    /// keyboard goes down, and stays down until you tap the box again.
+    private var covered: Bool {
+        let call = store.call
+        return drawerShowing || (call.inCall && call.presented) || call.micExplain || call.micDenied
     }
 
     // MARK: Messages
@@ -294,7 +303,7 @@ struct ChatView: View {
                 ComposerTextView(text: $draft, focused: $composerFocused,
                                  placeholder: "Message #\(board.name)",
                                  textColor: store.palette.text, placeholderColor: store.palette.textMuted,
-                                 tint: store.palette.accent, canFocus: !drawerShowing) { store.attach(pasted: $0) }
+                                 tint: store.palette.accent, canFocus: !covered) { store.attach(pasted: $0) }
                     .padding(.leading, 14)
                     .padding(.trailing, 40)
                     .padding(.vertical, 9)
