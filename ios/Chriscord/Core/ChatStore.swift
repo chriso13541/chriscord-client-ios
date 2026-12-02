@@ -59,7 +59,11 @@ final class ChatStore {
     var rooms: [Room] = []
 
     var currentBoard: Board?
-    var messages: [Message] = []
+    var messages: [Message] = [] { didSet { messageRows = ChatRow.rows(messages) } }
+    /// The messages as the chat shows them (whether each starts a group),
+    /// worked out once when they change — not on every redraw of the chat,
+    /// which with a long scroll back was thousands of rows each time.
+    private(set) var messageRows: [ChatRow] = []
     var historyLoaded = false
     var loadingOlder = false
     var reachedTop = false
@@ -263,7 +267,9 @@ final class ChatStore {
             try? fm.moveItem(at: dir, to: trash.appendingPathComponent("\(i)"))
         }
         DispatchQueue.global(qos: .background).async {
-            // This one, and any an earlier launch didn't finish.
+            // This one, and any an earlier launch didn't finish. (Its own
+            // FileManager: the shared one isn't Sendable to capture.)
+            let fm = FileManager.default
             let tmp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             for f in (try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? []
             where f.lastPathComponent.hasPrefix("trash-") {
@@ -1631,6 +1637,29 @@ final class ChatStore {
         default:
             break
         }
+    }
+}
+
+/// One message as the chat shows it, and whether it starts a group
+/// (Discord-style: a new header when the author changes or after a pause).
+struct ChatRow: Identifiable {
+    let message: Message
+    let header: Bool
+    var id: String { message.id }
+
+    static func rows(_ messages: [Message]) -> [ChatRow] {
+        var out: [ChatRow] = []
+        out.reserveCapacity(messages.count)
+        var prev: Message?
+        for m in messages {
+            var header = true
+            if let prev, m.kind != "join", prev.kind != "join", m.reply == nil {
+                header = m.username != prev.username || m.date.timeIntervalSince(prev.date) > 7 * 60
+            }
+            out.append(ChatRow(message: m, header: header))
+            prev = m
+        }
+        return out
     }
 }
 

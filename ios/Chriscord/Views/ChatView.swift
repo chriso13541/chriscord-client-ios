@@ -16,8 +16,10 @@ struct ChatView: View {
     /// and froze the app).
     @State private var userScrolled = false
     /// The oldest message on screen: older ones load while there are still
-    /// plenty above it, not once you've hit the top.
-    @State private var topVisibleID: String?
+    /// plenty above it, not once you've hit the top. Not @State: it changes
+    /// constantly while scrolling, and redrawing the chat for each change
+    /// made scrolling stick.
+    @State private var visible = VisibleTop()
     /// Keeps a jumped-to message centred while the rows around it settle.
     @State private var jumpTask: Task<Void, Never>?
     @State private var attaching = false
@@ -176,7 +178,7 @@ struct ChatView: View {
                     // Worked out from one copy of the list: reading the store
                     // by position from inside a row crashed when the list
                     // changed under it (switching channels or servers).
-                    ForEach(Self.rows(store.messages)) { row in
+                    ForEach(store.messageRows) { row in
                         MessageRow(message: row.message,
                                    showHeader: row.header,
                                    onReply: { replyingTo = row.message; composerFocused = true })
@@ -194,7 +196,9 @@ struct ChatView: View {
             // (about a page ahead), so scrolling up doesn't hit a wall.
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
                 // Message ids (UUIDv7) sort oldest first, like the list.
-                topVisibleID = ids.min()
+                let top = ids.min()
+                guard top != visible.id else { return }
+                visible.id = top
                 loadOlderIfNear()
             }
             // A page arrived: if you're still near the top (it was a short
@@ -218,12 +222,6 @@ struct ChatView: View {
                     userScrolled = true
                     jumpTask?.cancel() // you've taken over
                 }
-            }
-            .onScrollGeometryChange(for: Bool.self) { geo in
-                geo.contentOffset.y + geo.contentInsets.top < 600 // within ~a screen of the top
-            } action: { _, nearTop in
-                guard nearTop, userScrolled, store.historyLoaded, !store.reachedTop else { return }
-                Task { await store.loadOlder() }
             }
             .onScrollGeometryChange(for: Bool.self) { geo in
                 // within ~a screen of the bottom
@@ -291,32 +289,10 @@ struct ChatView: View {
     /// (the placeholder's "Try again", or the network coming back, does that).
     private func loadOlderIfNear() {
         guard userScrolled, store.historyLoaded, !store.reachedTop, !store.loadingOlder, !store.olderFailed,
-              let id = topVisibleID, store.messages.prefix(40).contains(where: { $0.id == id }) else { return }
+              let id = visible.id, store.messages.prefix(40).contains(where: { $0.id == id }) else { return }
         Task { await store.loadOlder() }
     }
 
-    /// Each message, and whether it starts a group (Discord-style: a new
-    /// header when the author changes or after a pause).
-    private struct Row: Identifiable {
-        let message: Message
-        let header: Bool
-        var id: String { message.id }
-    }
-
-    private static func rows(_ messages: [Message]) -> [Row] {
-        var out: [Row] = []
-        out.reserveCapacity(messages.count)
-        var prev: Message?
-        for m in messages {
-            var header = true
-            if let prev, m.kind != "join", prev.kind != "join", m.reply == nil {
-                header = m.username != prev.username || m.date.timeIntervalSince(prev.date) > 7 * 60
-            }
-            out.append(Row(message: m, header: header))
-            prev = m
-        }
-        return out
-    }
 
     // MARK: Composer
 
@@ -492,17 +468,26 @@ struct ChatView: View {
     }
 }
 
+/// The oldest message on screen (a box, so changing it doesn't redraw).
+final class VisibleTop {
+    var id: String?
+}
+
 /// The top of the list while there's more above: a few placeholder
-/// messages, pulsing — or, if loading failed, a way to try again.
+/// messages under a spinner — or, if loading failed, a way to try again.
+/// (Not pulsing: an animation that never stops, inside the list, kept the
+/// whole list busy while scrolling.)
 private struct OlderPlaceholder: View {
     let failed: Bool
     let retry: () -> Void
     @Environment(ChatStore.self) private var store
-    @State private var pulse = false
 
     var body: some View {
         let p = store.palette
         VStack(alignment: .leading, spacing: 18) {
+            if !failed {
+                Spinner(size: 18).frame(maxWidth: .infinity)
+            }
             if failed {
                 VStack(spacing: 8) {
                     Text(store.network.online ? "Couldn’t load older messages" : "Older messages will load when you’re back online")
@@ -529,9 +514,7 @@ private struct OlderPlaceholder: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .opacity(failed ? 0.5 : (pulse ? 0.45 : 0.9))
-        .animation(failed ? .default : .easeInOut(duration: 0.85).repeatForever(autoreverses: true), value: pulse)
-        .onAppear { pulse = true }
+        .opacity(failed ? 0.5 : 0.7)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(failed ? "Couldn’t load older messages" : "Loading older messages")
     }

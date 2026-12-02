@@ -121,9 +121,16 @@ struct Message: Codable, Identifiable, Hashable {
     }()
     private static let plain = ISO8601DateFormatter()
 
+    /// Parsed once per timestamp: parsing ISO 8601 is slow, and every
+    /// message's date is needed for grouping and showing it, over and over.
     static func parseDate(_ s: String) -> Date? {
-        fractional.date(from: s) ?? plain.date(from: s)
+        if let d = dateCache.get(s) { return d }
+        let d = fractional.date(from: s) ?? plain.date(from: s)
+        if let d { dateCache.set(s, d) }
+        return d
     }
+
+    private static let dateCache = DateCache()
 }
 
 struct HistoryEvent: Codable {
@@ -433,5 +440,23 @@ extension Decodable {
     static func decode(_ json: String) -> Self? {
         guard let data = json.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(Self.self, from: data)
+    }
+}
+
+/// Timestamps already parsed (Message.parseDate). Thread-safe: messages are
+/// decoded on background threads too.
+final class DateCache: @unchecked Sendable {
+    private var dates: [String: Date] = [:]
+    private let lock = NSLock()
+
+    func get(_ s: String) -> Date? {
+        lock.lock(); defer { lock.unlock() }
+        return dates[s]
+    }
+
+    func set(_ s: String, _ d: Date) {
+        lock.lock(); defer { lock.unlock() }
+        if dates.count > 50_000 { dates.removeAll(keepingCapacity: true) }
+        dates[s] = d
     }
 }
