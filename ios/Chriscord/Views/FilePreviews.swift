@@ -353,8 +353,21 @@ struct TextViewer: View {
     @Environment(ChatStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var lines: [AttributedString] = []
+    /// The longest line, in characters (tabs as 4).
+    @State private var columns = 0
     @State private var wrap = false
     @State private var share: ShareItem?
+
+    /// How wide the unwrapped text is, worked out from the longest line
+    /// (the font's monospaced). The list only lays out the lines on screen,
+    /// so it can't measure that itself — left to it, the width changed as
+    /// you scrolled, narrow content sat centred (the numbers drifted to the
+    /// middle on some iPhones) and sideways scrolling didn't reach the ends.
+    private var contentWidth: CGFloat {
+        let charWidth = ("0" as NSString).size(withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)]).width
+        let gutter = CGFloat(String(lines.count + 1).count) * 8 + 10
+        return gutter + 10 + CGFloat(columns) * charWidth + 12 + 8
+    }
 
     var body: some View {
         let p = store.palette
@@ -380,10 +393,17 @@ struct TextViewer: View {
             if lines.isEmpty {
                 Spinner(size: 26).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView(wrap ? .vertical : [.vertical, .horizontal]) {
-                    CodeLines(lines: lines, wrap: wrap, lineHeight: 19)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: wrap ? .infinity : nil, alignment: .leading)
+                GeometryReader { geo in
+                    ScrollView(wrap ? .vertical : [.vertical, .horizontal]) {
+                        CodeLines(lines: lines, wrap: wrap, lineHeight: 19)
+                            .padding(.vertical, 10)
+                            // A fixed width, never narrower than the screen,
+                            // and pinned to the top left.
+                            .frame(width: wrap ? geo.size.width : max(geo.size.width, contentWidth),
+                                   alignment: .leading)
+                            .frame(minHeight: geo.size.height, alignment: .top)
+                    }
+                    .defaultScrollAnchor(.topLeading)
                 }
             }
             if preview.truncated {
@@ -400,7 +420,15 @@ struct TextViewer: View {
         .task {
             let colours = TextFiles.Colours(light: store.palette.isLight, text: store.palette.text)
             let text = preview.text, ext = TextFiles.ext(attachment.name)
-            lines = await Task.detached { TextFiles.lines(text, ext: ext, colours: colours) }.value
+            let (ls, cols) = await Task.detached { () -> ([AttributedString], Int) in
+                let ls = TextFiles.lines(text, ext: ext, colours: colours)
+                let cols = ls.map { line in
+                    line.characters.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+                }.max() ?? 0
+                return (ls, cols)
+            }.value
+            columns = cols
+            lines = ls
         }
         .sheet(item: $share) { ActivityView(items: [$0.url]) }
     }

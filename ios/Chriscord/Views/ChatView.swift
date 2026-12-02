@@ -20,6 +20,10 @@ struct ChatView: View {
     /// constantly while scrolling, and redrawing the chat for each change
     /// made scrolling stick.
     @State private var visible = VisibleTop()
+    /// Scrolled well up from the newest messages (Jump to present shows),
+    /// and how many new ones have come in below meanwhile.
+    @State private var farFromBottom = false
+    @State private var newBelow = 0
     /// Keeps a jumped-to message centred while the rows around it settle.
     @State private var jumpTask: Task<Void, Never>?
     @State private var attaching = false
@@ -230,6 +234,20 @@ struct ChatView: View {
                 guard nearBottom, userScrolled, !store.viewingLive else { return }
                 Task { await store.loadNewer() }
             }
+            // More than a couple of screens up from the newest: offer to
+            // jump back down (only flips when it crosses, so it's cheap).
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                let below = geo.contentSize.height - (geo.contentOffset.y + geo.containerSize.height)
+                return below > max(1200, geo.containerSize.height * 2)
+            } action: { _, far in
+                farFromBottom = far
+                if !far { newBelow = 0 }
+            }
+            // New messages arriving while you're scrolled up: counted on the button.
+            .onChange(of: store.messages.last?.id) { old, new in
+                guard farFromBottom, store.viewingLive, old != nil, new != old else { return }
+                newBelow += 1
+            }
             // After a jump: bring the message to the middle.
             .onChange(of: store.highlightID) { _, id in
                 guard let id else { return }
@@ -262,11 +280,30 @@ struct ChatView: View {
                 if !store.historyLoaded { Spinner(size: 28) }
             }
             .overlay(alignment: .bottom) {
-                if !store.viewingLive {
-                    Button { store.jumpToPresent() } label: {
+                if !store.viewingLive || farFromBottom {
+                    Button {
+                        if store.viewingLive {
+                            // The newest messages are loaded: just go there.
+                            // Straight there rather than animating through
+                            // everything in between, then once more after
+                            // the rows on the way are measured.
+                            guard let last = store.messages.last?.id else { return }
+                            userScrolled = false
+                            proxy.scrollTo(last, anchor: .bottom)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last, anchor: .bottom) }
+                                userScrolled = true
+                            }
+                            newBelow = 0
+                        } else {
+                            store.jumpToPresent()
+                        }
+                    } label: {
                         HStack(spacing: 6) {
                             Icon("arrow_downward", size: 16)
-                            Text("Jump to present").font(.subheadline.weight(.semibold))
+                            Text(newBelow > 0 ? "Jump to present · \(newBelow) new" : "Jump to present")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
@@ -279,7 +316,7 @@ struct ChatView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: store.viewingLive)
+            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: !store.viewingLive || farFromBottom)
         }
     }
 
