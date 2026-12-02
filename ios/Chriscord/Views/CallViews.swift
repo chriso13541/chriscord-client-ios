@@ -681,47 +681,46 @@ struct FloatingCallTile: View {
     @State private var dragging: CGSize = .zero
     private let side: CGFloat = 104
 
+    /// Watching a stream (and not full screen): the tile becomes the stream
+    /// itself, shaped like it, like Discord's little player.
+    private var streaming: Bool {
+        let call = store.call
+        return call.watching != nil && !call.streamPresented && !call.pipActive
+    }
+
+    /// The tile's size: square for the call, the stream's shape for a stream
+    /// (wide ones 216 across, tall ones 200 high).
+    private func size(in screen: CGSize) -> CGSize {
+        guard streaming else { return CGSize(width: side, height: side) }
+        let s = store.call.streamSize ?? CGSize(width: 16, height: 9)
+        let aspect = max(0.3, min(3, s.width / max(s.height, 1)))
+        let maxWidth = min(216, screen.width * 0.6)
+        if aspect >= 1 { return CGSize(width: maxWidth, height: (maxWidth / aspect).rounded()) }
+        return CGSize(width: (200 * aspect).rounded(), height: 200)
+    }
+
     var body: some View {
         let call = store.call
         let p = store.palette
         let user = call.tileUser
         let talking = call.speaking.contains(user)
         GeometryReader { geo in
-            let home = defaultCenter(in: geo.size)
-            let center = call.tileCenter ?? home
+            let box = size(in: geo.size)
+            let home = defaultCenter(box, in: geo.size)
+            // Kept on the screen when the tile changes shape.
+            let center = call.tileCenter.map { settle($0, box, in: geo.size) } ?? home
             ZStack {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(call.tileColor(user).color)
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(.black.opacity(call.tileColor(user).tinted ? 0.1 : 0.28))
-                AvatarView(username: user, size: side * 0.6)
-                    .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
-                    .id(user)
-                    .transition(.scale.combined(with: .opacity))
-                VStack {
-                    HStack {
-                        Spacer()
-                        if call.connection != "connected" {
-                            Spinner(size: 12).padding(6)
-                        }
-                    }
-                    Spacer()
-                    HStack {
-                        if call.muted || call.deafened {
-                            Icon(call.deafened ? "headset_off" : "mic_off", size: 14)
-                                .foregroundStyle(.white)
-                                .padding(5)
-                                .background(Color.ccRed, in: Circle())
-                        }
-                        Spacer()
-                    }
+                if streaming {
+                    streamFace
+                } else {
+                    callFace(user: user)
                 }
-                .padding(6)
             }
-            .frame(width: side, height: side)
+            .frame(width: box.width, height: box.height)
+            .clipShape(RoundedRectangle(cornerRadius: streaming ? 14 : 26, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(talking ? Color.ccGreen : p.border, lineWidth: talking ? 3 : 1)
+                RoundedRectangle(cornerRadius: streaming ? 14 : 26, style: .continuous)
+                    .strokeBorder(talking && !streaming ? Color.ccGreen : p.border, lineWidth: talking && !streaming ? 3 : 1)
             )
             .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
             .scaleEffect(dragging == .zero ? 1 : 1.05)
@@ -730,6 +729,8 @@ struct FloatingCallTile: View {
             .position(x: center.x + dragging.width, y: center.y + dragging.height)
             .animation(.easeOut(duration: 0.15), value: talking)
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: user)
+            .animation(.spring(response: 0.38, dampingFraction: 0.82), value: streaming)
+            .animation(.spring(response: 0.38, dampingFraction: 0.82), value: call.streamSize)
             .task(id: user) { await call.loadTint(user) }
             .gesture(
                 DragGesture(minimumDistance: 4)
@@ -738,30 +739,95 @@ struct FloatingCallTile: View {
                         let flung = CGPoint(x: center.x + v.predictedEndTranslation.width,
                                             y: center.y + v.predictedEndTranslation.height)
                         withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
-                            call.tileCenter = settle(flung, in: geo.size)
+                            call.tileCenter = settle(flung, box, in: geo.size, toSide: true)
                             dragging = .zero
                         }
                     }
             )
             .onTapGesture {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) { call.presented = true }
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+                    // The stream: full screen. The call: its screen.
+                    if streaming { call.expandStream() } else { call.presented = true }
+                }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Call in \(call.boardName)")
-            .accessibilityValue(talking ? "\(store.displayName(user)) is talking" : "")
-            .accessibilityHint("Opens the call")
+            .accessibilityLabel(streaming ? "\(store.displayName(call.watching ?? ""))'s stream" : "Call in \(call.boardName)")
+            .accessibilityValue(!streaming && talking ? "\(store.displayName(user)) is talking" : "")
+            .accessibilityHint(streaming ? "Opens the stream" : "Opens the call")
             .accessibilityAddTraits(.isButton)
         }
     }
 
-    private func defaultCenter(in size: CGSize) -> CGPoint {
-        CGPoint(x: size.width - side / 2 - 12, y: 150)
+    /// The call: whoever's talking, on their colour.
+    @ViewBuilder private func callFace(user: String) -> some View {
+        let call = store.call
+        RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .fill(call.tileColor(user).color)
+        RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .fill(.black.opacity(call.tileColor(user).tinted ? 0.1 : 0.28))
+        AvatarView(username: user, size: side * 0.6)
+            .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+            .id(user)
+            .transition(.scale.combined(with: .opacity))
+        VStack {
+            HStack {
+                Spacer()
+                if call.connection != "connected" {
+                    Spinner(size: 12).padding(6)
+                }
+            }
+            Spacer()
+            HStack {
+                muteBadge
+                Spacer()
+            }
+        }
+        .padding(6)
     }
 
-    /// Against the nearer side, and kept on the screen.
-    private func settle(_ pt: CGPoint, in size: CGSize) -> CGPoint {
-        let x = pt.x < size.width / 2 ? side / 2 + 12 : size.width - side / 2 - 12
-        let y = min(max(pt.y, side / 2 + 8), size.height - side / 2 - 8)
+    /// The stream: its picture, with who it is and your mute along the bottom.
+    @ViewBuilder private var streamFace: some View {
+        let call = store.call
+        Color.black
+        StreamVideoView(video: call.streamVideo)
+        if call.streamSize == nil {
+            Spinner(size: 18, color: .white)
+        }
+        VStack {
+            Spacer()
+            HStack(spacing: 4) {
+                Text(store.displayName(call.watching ?? ""))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
+                Spacer(minLength: 0)
+                muteBadge
+            }
+        }
+        .padding(6)
+    }
+
+    @ViewBuilder private var muteBadge: some View {
+        let call = store.call
+        if call.muted || call.deafened {
+            Icon(call.deafened ? "headset_off" : "mic_off", size: 14)
+                .foregroundStyle(.white)
+                .padding(5)
+                .background(Color.ccRed, in: Circle())
+        }
+    }
+
+    private func defaultCenter(_ box: CGSize, in size: CGSize) -> CGPoint {
+        CGPoint(x: size.width - box.width / 2 - 12, y: 100 + box.height / 2)
+    }
+
+    /// Kept on the screen; let go of, against the nearer side.
+    private func settle(_ pt: CGPoint, _ box: CGSize, in size: CGSize, toSide: Bool = false) -> CGPoint {
+        let left = box.width / 2 + 12, right = size.width - box.width / 2 - 12
+        let x = toSide ? (pt.x < size.width / 2 ? left : right) : min(max(pt.x, left), right)
+        let y = min(max(pt.y, box.height / 2 + 8), size.height - box.height / 2 - 8)
         return CGPoint(x: x, y: y)
     }
 }

@@ -183,6 +183,10 @@ final class CallStore {
     var streamPresented = false
     /// Its picture's size, once the first frame's shown (nil: waiting).
     var streamSize: CGSize?
+    /// Picture in picture can start (the full screen's button shows), and
+    /// whether it's up.
+    var pipPossible = false
+    var pipActive = false
     var streamQuality = StreamQuality(rawValue: UserDefaults.standard.string(forKey: "streamQuality") ?? "") ?? .source
 
     // The call this phone is in.
@@ -241,6 +245,8 @@ final class CallStore {
     @ObservationIgnored private let core: Core
     @ObservationIgnored weak var chat: ChatStore?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var pip: StreamPiP?
+    @ObservationIgnored private var activeObserver: NSObjectProtocol?
 
     init(core: Core) {
         self.core = core
@@ -267,8 +273,21 @@ final class CallStore {
                 }
             }
         }
-        streamVideo.onFirstFrame = { [weak self] size in
+        streamVideo.onSize = { [weak self] size in
             MainActor.assumeIsolated { self?.streamSize = size }
+        }
+        let pip = StreamPiP(video: streamVideo)
+        pip.onChange = { [weak self, weak pip] in
+            guard let self, let pip else { return }
+            if self.pipPossible != pip.isPossible { self.pipPossible = pip.isPossible }
+            if self.pipActive != pip.isActive { self.pipActive = pip.isActive }
+        }
+        self.pip = pip
+        // Back in the app: the stream comes back from picture in picture
+        // to the app's own player.
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pip?.stop() }
         }
         engine.muted = muted
         engine.deafened = deafened
@@ -290,6 +309,19 @@ final class CallStore {
         streamSink.watch(user)
         engine.setVolume(Float(streamAudio(user).muted ? 0 : streamAudio(user).volume), for: "screen:" + user)
         sendWatch(user, true)
+        pip?.prepare()
+    }
+
+    /// The stream in picture in picture (the full screen's button).
+    func startPictureInPicture() {
+        streamPresented = false
+        pip?.start()
+    }
+
+    /// The stream full screen (tapping the floating player).
+    func expandStream() {
+        guard watching != nil else { return }
+        streamPresented = true
     }
 
     /// Back to the call screen from the stream's full screen, still watching.
@@ -305,6 +337,7 @@ final class CallStore {
     }
 
     private func stopWatching(_ user: String, tellServer: Bool) {
+        pip?.tearDown()
         streamSink.watch(nil)
         engine.forgetStream(user)
         streamVideo.reset()

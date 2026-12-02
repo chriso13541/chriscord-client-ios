@@ -8,7 +8,8 @@ import UIKit
 /// mute, your mic and deafen, turning sideways, and stop watching (the red
 /// button, where the call has its hang-up). Turn the phone and it follows.
 /// Pinch to zoom in, drag to look around, double-tap to zoom back out, and
-/// swipe down (zoomed out) to go back to the call.
+/// swipe down (zoomed out) to go back to the call. The picture in picture
+/// button floats it over other apps.
 struct StreamViewer: View {
     @Environment(ChatStore.self) private var store
     @State private var controls = true
@@ -89,6 +90,13 @@ struct StreamViewer: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if call.pipPossible {
+                    // Picture in picture: the stream floats over other apps
+                    // (it also goes there by itself when you leave the app).
+                    RoundIcon(icon: "picture_in_picture", label: "Picture in picture") {
+                        call.startPictureInPicture()
+                    }
+                }
                 qualityChooser
             }
             .padding(.horizontal, 16)
