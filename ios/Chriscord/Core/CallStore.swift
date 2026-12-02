@@ -207,6 +207,26 @@ final class CallStore {
     /// RNNoise on your microphone — on unless you turn it off, like the desktop.
     var noiseSuppression = UserDefaults.standard.object(forKey: "noiseSuppression") as? Bool ?? true
 
+    // Voice settings (Account → Voice & Video, and holding your own tile),
+    // the desktop's defaults.
+    /// Your microphone's volume (1 = 100%, up to 2).
+    var inputGain = UserDefaults.standard.object(forKey: "inputGain") as? Double ?? 1
+    /// Everything you hear in calls (1 = 100%, up to 2).
+    var outputVolume = UserDefaults.standard.object(forKey: "outputVolume") as? Double ?? 1
+    /// Input sensitivity worked out from your background noise…
+    var autoSensitivity = UserDefaults.standard.object(forKey: "autoSensitivity") as? Bool ?? true
+    /// …or how loud you have to be (dBFS, −100 to 0) to be sent.
+    var sensitivityDB = UserDefaults.standard.object(forKey: "sensitivityDB") as? Double ?? -50
+    /// The meter: your level, the threshold it's against (the automatic
+    /// one, when that's on), and whether you're being sent. Only moves
+    /// while the microphone's on (in a call, or testing).
+    var inputLevel: Double = -100
+    var inputThreshold: Double = -50
+    var inputOpen = false
+    /// Testing your microphone (not in a call): you hear yourself as
+    /// you'd be sent.
+    var micTesting = false
+
     /// Per-person volume and mute, kept on this iPhone by username.
     var userAudio: [String: UserAudio] = {
         guard let d = UserDefaults.standard.data(forKey: "userAudio"),
@@ -292,6 +312,19 @@ final class CallStore {
         engine.muted = muted
         engine.deafened = deafened
         engine.noiseSuppression = noiseSuppression
+        engine.inputGain = Float(inputGain)
+        engine.outputVolume = Float(outputVolume)
+        engine.setSensitivity(auto: autoSensitivity, thresholdDB: Float(sensitivityDB))
+        engine.onLevel = { [weak self] level, threshold, open in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.inputLevel = Double(level)
+                    self.inputThreshold = Double(threshold)
+                    if self.inputOpen != open { self.inputOpen = open }
+                }
+            }
+        }
         for (user, a) in userAudio { engine.setVolume(Float(a.muted ? 0 : a.volume), for: user) }
     }
 
@@ -374,6 +407,62 @@ final class CallStore {
     func toggleStreamMute(_ user: String) { toggleLocalMute("screen:" + user) }
 
     // MARK: - Noise suppression
+
+    func setInputGain(_ v: Double) {
+        inputGain = min(2, max(0, v))
+        engine.inputGain = Float(inputGain)
+        UserDefaults.standard.set(inputGain, forKey: "inputGain")
+    }
+
+    func setOutputVolume(_ v: Double) {
+        outputVolume = min(2, max(0, v))
+        engine.outputVolume = Float(outputVolume)
+        UserDefaults.standard.set(outputVolume, forKey: "outputVolume")
+    }
+
+    func setSensitivity(auto: Bool? = nil, db: Double? = nil) {
+        if let auto { autoSensitivity = auto }
+        if let db { sensitivityDB = min(0, max(-100, db)) }
+        engine.setSensitivity(auto: autoSensitivity, thresholdDB: Float(sensitivityDB))
+        UserDefaults.standard.set(autoSensitivity, forKey: "autoSensitivity")
+        UserDefaults.standard.set(sensitivityDB, forKey: "sensitivityDB")
+    }
+
+    /// Hear yourself as you'd be sent (not in a call: in one, the meter
+    /// already moves). Asks for the microphone the first time.
+    func startMicTest() {
+        guard !inCall, !micTesting else { return }
+        if AVAudioApplication.shared.recordPermission != .granted {
+            AVAudioApplication.requestRecordPermission { ok in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if ok { self.startMicTest() } else { self.micDenied = true }
+                    }
+                }
+            }
+            return
+        }
+        micTesting = true
+        Task {
+            do {
+                try await engine.start()
+                guard micTesting, !inCall else { return }
+                engine.testing = true
+            } catch {
+                micTesting = false
+                chat?.notice = "Couldn’t start your microphone: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func stopMicTest() {
+        guard micTesting else { return }
+        micTesting = false
+        engine.testing = false
+        inputLevel = -100
+        inputOpen = false
+        if !inCall { engine.stop() }
+    }
 
     func setNoiseSuppression(_ on: Bool, announce: Bool = false) {
         noiseSuppression = on
@@ -578,6 +667,10 @@ final class CallStore {
         // hangs that one up), as on the desktop.
         let moving = !inCall && channels.keys.contains { isOnOtherDevice($0) }
         if inCall { leave() }
+        if micTesting { // the test's engine carries on as the call's
+            micTesting = false
+            engine.testing = false
+        }
         if AVAudioApplication.shared.recordPermission != .granted, !muted { setMuted(true, sound: false) }
         engine.muted = muted || deafened
         engine.deafened = deafened
@@ -657,6 +750,8 @@ final class CallStore {
         reconnectTask?.cancel()
         if sound { engine.play("leave") }
         engine.stop(after: sound ? 1.2 : 0) // the leave sound is just under a second
+        inputLevel = -100
+        inputOpen = false
         boardID = nil
         connection = ""
         speaking = []

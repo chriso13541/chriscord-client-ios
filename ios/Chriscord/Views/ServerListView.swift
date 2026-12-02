@@ -162,46 +162,38 @@ final class ServerIconCache {
 }
 
 /// Your account (tap your picture on the server list): who you are, your
-/// key, and changing your picture, locking, or removing the account.
+/// key, changing your picture, locking, or removing the account — and the
+/// app's settings (Voice & Video so far), each a page of its own.
 struct AccountSheet: View {
     @Environment(ChatStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var confirmForget = false
     @State private var pickingPhoto = false
     @State private var photoItem: PhotosPickerItem?
+    @State private var page: Page = .account
+    @State private var detent: PresentationDetent = .medium
+
+    enum Page { case account, voice }
 
     var body: some View {
         let p = store.palette
         VStack(spacing: 0) {
-            SheetHeader(title: "Account") { dismiss() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 14) {
-                        AvatarView(username: store.username.isEmpty ? "?" : store.username, size: 64, animated: true)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(store.username).font(.title3.weight(.heavy)).foregroundStyle(p.textStrong)
-                            Text("Key \(store.core.c.fingerprint())")
-                                .font(.caption.monospaced())
-                                .foregroundStyle(p.textMuted)
-                        }
-                    }
-                    Text(store.themeSource).font(.footnote).foregroundStyle(p.textMuted)
-                    VStack(spacing: 0) {
-                        row("Change profile picture", icon: "account_circle") { pickingPhoto = true }
-                        divider
-                        row("Lock", icon: "lock") { dismiss(); store.lock() }
-                        divider
-                        row("Remove account from iPhone", icon: "delete", danger: true) { confirmForget = true }
-                    }
-                    .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            switch page {
+            case .account:
+                SheetHeader(title: "Account") { dismiss() }
+                accountPage.transition(.move(edge: .leading).combined(with: .opacity))
+            case .voice:
+                settingsHeader("Voice & Video")
+                ScrollView {
+                    VoiceSettingsPage()
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 24)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .background(p.bgDark)
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationBackground(p.bgDark)
         .presentationCornerRadius(24)
@@ -221,17 +213,84 @@ struct AccountSheet: View {
         }
     }
 
+    private func open(_ to: Page) {
+        withAnimation(.easeOut(duration: 0.22)) { page = to }
+        if to != .account { detent = .large }
+    }
+
+    /// A settings page's header: back to the account, its title, close.
+    private func settingsHeader(_ title: String) -> some View {
+        let p = store.palette
+        return HStack(spacing: 8) {
+            Button { open(.account) } label: {
+                Icon("arrow_back", size: 22).foregroundStyle(p.textMuted).frame(width: 32, height: 32)
+            }
+            .buttonStyle(ChromePressStyle())
+            .accessibilityLabel("Back to Account")
+            Text(title).font(.headline).foregroundStyle(p.textStrong)
+            Spacer()
+            CircleButton(icon: "close", label: "Close", size: 32) { dismiss() }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 10)
+    }
+
+    private var accountPage: some View {
+        let p = store.palette
+        return ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 14) {
+                        AvatarView(username: store.username.isEmpty ? "?" : store.username, size: 64, animated: true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(store.username).font(.title3.weight(.heavy)).foregroundStyle(p.textStrong)
+                            Text("Key \(store.core.c.fingerprint())")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(p.textMuted)
+                        }
+                    }
+                    Text(store.themeSource).font(.footnote).foregroundStyle(p.textMuted)
+                    Text("SETTINGS")
+                        .font(.caption.weight(.heavy))
+                        .foregroundStyle(p.textMuted)
+                        .padding(.top, 4)
+                    VStack(spacing: 0) {
+                        row("Voice & Video", icon: "graphic_eq", chevron: true) { open(.voice) }
+                    }
+                    .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    Text("ACCOUNT")
+                        .font(.caption.weight(.heavy))
+                        .foregroundStyle(p.textMuted)
+                        .padding(.top, 4)
+                    VStack(spacing: 0) {
+                        row("Change profile picture", icon: "account_circle") { pickingPhoto = true }
+                        divider
+                        row("Lock", icon: "lock") { dismiss(); store.lock() }
+                        divider
+                        row("Remove account from iPhone", icon: "delete", danger: true) { confirmForget = true }
+                    }
+                    .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
+            }
+    }
+
     private var divider: some View {
         Rectangle().fill(store.palette.border).frame(height: 1).padding(.leading, 50)
     }
 
-    private func row(_ title: String, icon: String, danger: Bool = false, action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, icon: String, danger: Bool = false, chevron: Bool = false,
+                     action: @escaping () -> Void) -> some View {
         let red = Color.ccRed
         return Button(action: action) {
             HStack(spacing: 14) {
                 Icon(icon, size: 22).foregroundStyle(danger ? red : store.palette.accent).frame(width: 22)
                 Text(title).foregroundStyle(danger ? red : store.palette.text)
                 Spacer()
+                if chevron { Icon("chevron_right", size: 18).foregroundStyle(store.palette.textMuted) }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 14)

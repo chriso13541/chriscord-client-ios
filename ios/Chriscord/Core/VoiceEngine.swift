@@ -34,6 +34,10 @@ final class VoiceEngine: @unchecked Sendable {
     var onFrame: ((Data) -> Void)?
     /// Your speaking ring turned on or off (tap thread).
     var onSpeaking: ((Bool) -> Void)?
+    /// Your microphone's level (dBFS, after your input volume), the
+    /// sensitivity threshold it's measured against, and whether it's open —
+    /// a few times a second, for the settings' meter (tap thread).
+    var onLevel: ((Float, Float, Bool) -> Void)?
     /// The engine stopped and couldn't restart by itself (main thread).
     var onFailure: ((String) -> Void)?
 
@@ -62,6 +66,18 @@ final class VoiceEngine: @unchecked Sendable {
     private var _deafened = false
     private var _noiseSuppression = true
     private var volumes: [String: Float] = [:]
+    // Voice settings (the desktop's Voice & Video page).
+    private var _inputGain: Float = 1
+    private var _outputVolume: Float = 1
+    private var _autoSensitivity = true
+    private var _thresholdDB: Float = -50
+    /// Testing your microphone: what would be sent plays back to you
+    /// instead, and nothing goes anywhere.
+    private var _testing = false
+    private var loop = [Float](repeating: 0, count: 48_000)
+    private var loopHead = 0
+    private var loopCount = 0
+    private var levelTick = 0
     /// Sounds playing, and how far into each.
     private var playing: [(samples: [Float], at: Int)] = []
     /// Output since the engine (re)started. Sounds wait for the first
@@ -152,6 +168,32 @@ final class VoiceEngine: @unchecked Sendable {
         set { lock.locked { _noiseSuppression = newValue } }
     }
 
+    /// Your microphone's volume before anything else (1 = 100%, up to 2).
+    var inputGain: Float {
+        get { lock.locked { _inputGain } }
+        set { lock.locked { _inputGain = max(0, min(2, newValue)) } }
+    }
+
+    /// Everything you hear (1 = 100%, up to 2).
+    var outputVolume: Float {
+        get { lock.locked { _outputVolume } }
+        set { lock.locked { _outputVolume = max(0, min(2, newValue)) } }
+    }
+
+    /// Sensitivity: worked out from your background noise, or this level
+    /// (dBFS, −100 to 0) you have to be louder than.
+    func setSensitivity(auto: Bool, thresholdDB: Float) {
+        lock.locked {
+            _autoSensitivity = auto
+            _thresholdDB = max(-100, min(0, thresholdDB))
+        }
+    }
+
+    var testing: Bool {
+        get { lock.locked { _testing } }
+        set { lock.locked { _testing = newValue; loopCount = 0 } }
+    }
+
     /// How loud someone plays for you (1 = 100%, 0 = muted for you).
     func setVolume(_ v: Float, for user: String) {
         lock.locked { volumes[user] = v == 1 ? nil : v }
@@ -179,8 +221,15 @@ final class VoiceEngine: @unchecked Sendable {
         let session = AVAudioSession.sharedInstance()
         // .voiceChat is what turns on the phone's call processing; speaker
         // by default (like Discord), Bluetooth headsets allowed.
+        //
+        // Mixed with other apps, and turning them down (like Discord): music
+        // or a video in another app plays quietly under the call instead of
+        // taking the audio from it. Without .mixWithOthers, another app
+        // starting its sound interrupted the call's — the engine stopped,
+        // nothing was playing any more, so iOS suspended Chriscord in the
+        // background and the call dropped.
         try session.setCategory(.playAndRecord, mode: .voiceChat,
-                                options: [.allowBluetoothHFP, .defaultToSpeaker])
+                                options: [.allowBluetoothHFP, .defaultToSpeaker, .mixWithOthers, .duckOthers])
         try? session.setPreferredSampleRate(Self.sampleRate)
         try? session.setPreferredIOBufferDuration(0.01)
         try session.setActive(true)
@@ -408,6 +457,19 @@ final class VoiceEngine: @unchecked Sendable {
             let vol = (deaf && r.channels == 1) ? 0 : (volumes[key] ?? 1)
             if r.read(left: left, right: right, count: n, volume: vol) { any = true }
         }
+        // Your own microphone, while you're testing it.
+        if _testing, loopCount >= 960 { // a little in hand first, so it doesn't stutter
+            let cap = loop.count
+            let m = min(n, loopCount)
+            for i in 0..<m {
+                let v = loop[(loopHead + i) % cap]
+                left[i] += v
+                right[i] += v
+            }
+            loopHead = (loopHead + m) % cap
+            loopCount -= m
+            any = true
+        }
         // The sounds (join, mute…), once the engine's past its first moments.
         rendered += n
         if !playing.isEmpty, rendered >= Self.warmUp {
@@ -430,9 +492,10 @@ final class VoiceEngine: @unchecked Sendable {
             playing.removeAll { $0.at >= $0.samples.count }
         }
         if any {
+            let vol = _outputVolume
             for i in 0..<n {
-                left[i] = Self.soften(left[i])
-                right[i] = Self.soften(right[i])
+                left[i] = Self.soften(left[i] * vol)
+                right[i] = Self.soften(right[i] * vol)
             }
         }
         return any
@@ -481,7 +544,9 @@ final class VoiceEngine: @unchecked Sendable {
     }
 
     private func frame(_ input: [Float]) {
-        if muted {
+        let (testing, gain, auto, threshold) = lock.locked { (_testing, _inputGain, _autoSensitivity, _thresholdDB) }
+        if muted && !testing {
+            if levelTick != 0 { levelTick = 0; onLevel?(-100, threshold, false) }
             // A real mute: nothing is sent at all (as the desktop).
             if gate.reset() { onSpeaking?(false) }
             clearHeld()
@@ -494,9 +559,16 @@ final class VoiceEngine: @unchecked Sendable {
         // not a door, a keyboard or the TV's bangs.
         var voice: Float?
         if noiseSuppression { voice = denoise(&samples) }
-        let (open, changed) = gate.process(samples, voice: voice)
-        if changed { onSpeaking?(open) }
-        guard let encoder else { return }
+        // Your input volume, then the speaking detection on the result (as
+        // the desktop: the threshold means the same whatever the volume).
+        if gain != 1 {
+            for i in samples.indices { samples[i] = max(-1, min(1, samples[i] * gain)) }
+        }
+        let g = gate.process(samples, voice: voice, auto: auto, manualDB: threshold)
+        let open = g.open
+        if g.changed, !testing { onSpeaking?(open) }
+        levelTick += 1
+        if levelTick % 3 == 0 { onLevel?(g.level, g.threshold, open) }
         // Send the frame before this one: open if it was, or if this one
         // is (the lead-in to a word). Below the threshold, silence is sent
         // instead, which keeps the stream's timing steady rather than
@@ -505,12 +577,24 @@ final class VoiceEngine: @unchecked Sendable {
         let start = sendGain
         let n = Float(Self.frame)
         for i in 0..<Self.frame {
-            let g = start + (target - start) * Float(i + 1) / n
-            pcm[i] = Int16(max(-1, min(1, held[i] * g)) * 32767)
+            let fade = start + (target - start) * Float(i + 1) / n
+            pcm[i] = Int16(max(-1, min(1, held[i] * fade)) * 32767)
         }
         sendGain = target
         held = samples
         heldOpen = open
+        if testing {
+            // Back to you, as it would be sent.
+            lock.locked {
+                let cap = loop.count
+                for i in 0..<Self.frame where loopCount < cap {
+                    loop[(loopHead + loopCount) % cap] = Float(pcm[i]) / 32767
+                    loopCount += 1
+                }
+            }
+            return
+        }
+        guard let encoder else { return }
         let bytes = pcm.withUnsafeBufferPointer { p in
             packet.withUnsafeMutableBufferPointer { o in
                 opus_encode(encoder, p.baseAddress!, Int32(Self.frame), o.baseAddress!, Int32(o.count))
@@ -802,8 +886,10 @@ final class SpeakingGate {
     }
 
     /// voice: RNNoise's speech probability for the frame, when noise
-    /// suppression's on.
-    func process(_ s: [Float], voice: Float? = nil) -> (open: Bool, changed: Bool) {
+    /// suppression's on. auto: the threshold follows the background noise;
+    /// else it's manualDB. Also returns the frame's level and the threshold.
+    func process(_ s: [Float], voice: Float? = nil, auto: Bool = true, manualDB: Float = -50)
+        -> (open: Bool, changed: Bool, level: Float, threshold: Float) {
         var sum: Float = 0
         for v in s { sum += v * v }
         let rms = (sum / Float(s.count)).squareRoot()
@@ -818,7 +904,7 @@ final class SpeakingGate {
         } else if !open {
             noise += (db - noise) * 0.01
         }
-        let threshold = max(-65, min(-30, noise + 12))
+        let threshold = auto ? max(-65, min(-30, noise + 12)) : manualDB
         let loud = db > threshold
         let speech: Bool
         if let voice {
@@ -831,7 +917,7 @@ final class SpeakingGate {
         if speech { hang = 15 } else if hang > 0 { hang -= 1 }
         let now = hang > 0
         defer { open = now }
-        return (now, now != open)
+        return (now, now != open, max(-100, db), threshold)
     }
 }
 
