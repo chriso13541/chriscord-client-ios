@@ -28,7 +28,7 @@ struct HomeView: View {
                     .frame(width: openX)
                     .offset(x: (shown - 1) * 36) // drifts in a little behind the chat
                     .allowsHitTesting(shown > 0.98)
-                chat
+                chat(drawerShowing: shown > 0.01)
                     .frame(width: width)
                     .overlay {
                         Color.black.opacity(0.3 * shown)
@@ -94,9 +94,9 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private var chat: some View {
+    @ViewBuilder private func chat(drawerShowing: Bool) -> some View {
         if let board = store.activeBoard {
-            ChatView(board: board, openDrawer: { setOpen(true) })
+            ChatView(board: board, openDrawer: { setOpen(true) }, drawerShowing: drawerShowing)
                 .id(board.id)
         } else {
             NoChannelView { setOpen(true) }
@@ -118,8 +118,13 @@ struct HomeView: View {
         Task { _ = await store.switchServer(to: server) }
     }
 
+    /// Drops the keyboard however it's held: the first responder, and
+    /// every window's editing (the composer's a UIKit text view).
     private func hideKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        for scene in UIApplication.shared.connectedScenes {
+            (scene as? UIWindowScene)?.windows.forEach { $0.endEditing(true) }
+        }
     }
 }
 

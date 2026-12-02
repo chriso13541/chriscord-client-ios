@@ -111,6 +111,8 @@ struct SearchView: View {
     @State private var has: Set<String> = []
     @State private var pickingFrom = false
     @State private var authors: [SearchAuthor] = []
+    /// The suggestions' own height, so their box is no taller than them.
+    @State private var suggestionsHeight: CGFloat?
     @FocusState private var focused: Bool
 
     /// inChannel: start with in:#this-channel as a chip (from the channel's
@@ -315,7 +317,27 @@ struct SearchView: View {
         }
     }
 
+    /// Scrolls when there are more than fit above the keyboard: laid out
+    /// at full height they overflowed the screen, and the whole page slid
+    /// up under the status bar, search box and all.
     private var suggestionList: some View {
+        ScrollView {
+            suggestionRows
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { suggestionsHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: suggestionsHeight ?? .infinity)
+        .background(p.bgDark, in: RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(p.border, lineWidth: 1))
+        .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .layoutPriority(1) // takes what it needs first; the results get the rest
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private var suggestionRows: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(lastWord.contains(":") ? "SUGGESTIONS" : "SEARCH OPTIONS")
                 .font(.caption.weight(.bold))
@@ -352,12 +374,6 @@ struct SearchView: View {
             }
         }
         .padding(.bottom, 6)
-        .background(p.bgDark, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(p.border, lineWidth: 1))
-        .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     // MARK: Pieces
@@ -464,7 +480,13 @@ struct SearchView: View {
 
     @ViewBuilder private var results: some View {
         if !model.started {
-            hint("Search messages", "Words match whole and ignore case and accents. Put \"quotes\" around a phrase.\nYour search never leaves this phone — it's matched here after decrypting.")
+            // Only if there's room for it (not with the keyboard and the
+            // suggestions up): it can't shrink, so it pushed the page up.
+            ViewThatFits(in: .vertical) {
+                hint("Search messages", "Words match whole and ignore case and accents. Put \"quotes\" around a phrase.\nYour search never leaves this phone — it's matched here after decrypting.")
+                Color.clear
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {

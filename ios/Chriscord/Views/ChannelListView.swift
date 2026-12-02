@@ -119,9 +119,9 @@ private struct RoomSection: View {
     var body: some View {
         let p = store.palette
         VStack(alignment: .leading, spacing: 2) {
-            Button {
+            SwipeFriendlyButton {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { folded.toggle() }
-            } label: {
+            } label: { _ in
                 HStack(spacing: 4) {
                     Icon("expand_more", size: 16)
                         .rotationEffect(.degrees(folded ? -90 : 0))
@@ -136,7 +136,6 @@ private struct RoomSection: View {
                 .padding(.bottom, 6)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
             if !folded {
                 ForEach(room.boards) { board in
                     if room.isVoice {
@@ -144,7 +143,7 @@ private struct RoomSection: View {
                     } else {
                         let active = store.activeBoard?.id == board.id
                         let mentions = store.mentionCounts[board.id] ?? 0
-                        Button { onPick(board) } label: {
+                        SwipeFriendlyButton { onPick(board) } label: { pressed in
                             ChannelRow(icon: board.isPrivate ? "lock" : "tag", name: board.name,
                                        active: active, muted: false) {
                                 if mentions > 0 {
@@ -157,8 +156,10 @@ private struct RoomSection: View {
                                         .transition(.scale.combined(with: .opacity))
                                 }
                             }
+                            .background(pressed ? store.palette.bgLight.opacity(0.7) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 10))
+                            .animation(.easeOut(duration: 0.1), value: pressed)
                         }
-                        .buttonStyle(ChannelPressStyle())
                         .padding(.horizontal, 8)
                         .accessibilityAddTraits(active ? .isSelected : [])
                     }
@@ -197,20 +198,25 @@ private struct ChannelRow<Trailing: View>: View {
     }
 }
 
-/// A channel row lights up while pressed (the desktop's hover).
-private struct ChannelPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        PressBody(configuration: configuration)
-    }
-    private struct PressBody: View {
-        let configuration: Configuration
-        @Environment(ChatStore.self) private var store
-        var body: some View {
-            configuration.label
-                .background(configuration.isPressed ? store.palette.bgLight.opacity(0.7) : .clear,
-                             in: RoundedRectangle(cornerRadius: 10))
-                .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
-        }
+/// A tap target for the drawer's rows. Not a Button: a Button keeps hold
+/// of a touch while the finger stays on it, and a full-width row never lets
+/// go of a sideways swipe, so swiping left on the channel list to go back
+/// to the chat never started. A tap lets go after a few points of movement.
+/// The label gets whether it's being pressed, to light up.
+struct SwipeFriendlyButton<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder var label: (_ pressed: Bool) -> Label
+    @State private var pressed = false
+
+    var body: some View {
+        label(pressed)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .onLongPressGesture(minimumDuration: 60, maximumDistance: 8, perform: {},
+                                onPressingChanged: { pressed = $0 })
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
     }
 }
 

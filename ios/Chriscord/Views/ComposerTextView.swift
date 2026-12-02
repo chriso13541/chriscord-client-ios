@@ -48,10 +48,15 @@ struct ComposerTextView: UIViewRepresentable {
         v.placeholderLabel.textColor = UIColor(placeholderColor)
         v.placeholderLabel.isHidden = !text.isEmpty
         v.onPasteImages = onPasteImages
-        // Focus asked for from outside (replying, say), and dropped.
-        if focused, !v.isFirstResponder, v.window != nil {
+        // Focus asked for from outside (replying, say), and dropped. Only
+        // when it changes: acting on the value itself grabbed the keyboard
+        // back whenever an update landed before the binding caught up
+        // (swiping to the drawer left it up).
+        let was = context.coordinator.lastFocused
+        context.coordinator.lastFocused = focused
+        if focused, !was, !v.isFirstResponder, v.window != nil {
             DispatchQueue.main.async { v.becomeFirstResponder() }
-        } else if !focused, v.isFirstResponder {
+        } else if !focused, was, v.isFirstResponder {
             DispatchQueue.main.async { v.resignFirstResponder() }
         }
     }
@@ -70,6 +75,7 @@ struct ComposerTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerTextView
+        var lastFocused = false
         init(parent: ComposerTextView) { self.parent = parent }
 
         func textViewDidChange(_ v: UITextView) {
@@ -77,9 +83,11 @@ struct ComposerTextView: UIViewRepresentable {
             (v as? PasteTextView)?.placeholderLabel.isHidden = !v.text.isEmpty
         }
         func textViewDidBeginEditing(_ v: UITextView) {
+            lastFocused = true
             if !parent.focused { parent.focused = true }
         }
         func textViewDidEndEditing(_ v: UITextView) {
+            lastFocused = false
             if parent.focused { parent.focused = false }
         }
     }

@@ -4,6 +4,8 @@ struct ChatView: View {
     let board: Board
     /// Shows the servers and channels (the menu button; swiping does too).
     var openDrawer: () -> Void = {}
+    /// The drawer's being swiped open, or is open: no keyboard then.
+    var drawerShowing = false
     @Environment(ChatStore.self) private var store
     @State private var draft = ""
     @State private var replyingTo: Message?
@@ -25,10 +27,15 @@ struct ChatView: View {
     @State private var searchInChannel = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            messageList
-            composer
-        }
+        // The composer sits in the list's bottom inset rather than under it
+        // in a stack: as it grows a line, the list's frame stays put (only
+        // its inset changes, pinned to the bottom), so the messages don't
+        // get laid out again mid-keystroke and jump off the screen.
+        messageList
+            .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+            .onChange(of: drawerShowing) { _, showing in
+                if showing { composerFocused = false }
+            }
         .background(ThemeBackground(kind: .chat))
         // Chriscord's own header instead of iOS's glass bar.
         .safeAreaInset(edge: .top, spacing: 0) { header }
