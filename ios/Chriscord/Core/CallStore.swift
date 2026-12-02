@@ -106,21 +106,23 @@ final class StreamSinkBridge: NSObject, ChriscordStreamSinkProtocol, @unchecked 
         engine.receiveStream(user: user, opus: opus, lost: lost)
         // The sound is the clock: where it's playing now is this packet's
         // capture time, less what's still waiting ahead of it.
-        if let queued = engine.streamQueuedMs(user) {
-            video.soundAt(capMs + 20 - queued)
-        }
+        let queued = engine.streamQueuedMs(user) ?? 40
+        video.soundAt(capMs + 20 - queued)
         let lag = Self.nowMs() - capMs
         lock.lock()
         if let a = audioLag, abs(a - lag) < 500 { audioLag = a * 0.95 + lag * 0.05 } else { audioLag = lag }
         packets += 1
         var apply: Double?
         if packets % 25 == 0, let v = videoLag, let a = audioLag {
-            // How far behind capture the sound should play so the picture
-            // (decoded in ~15 ms) has arrived by then. It only changes once
+            // How much further behind capture the sound should play (beyond
+            // what's already waiting) so the picture (decoded in ~15 ms) has
+            // arrived by then. It only changes once
             // that's settled somewhere clearly different for 3 s — never
             // chasing one slow stretch — and the sound then eases there by
             // playing a touch slower or faster (no jumps, no gaps).
-            let want = max(0, min(400, (v + 15) - (a + 40)))
+            // (what's waiting, less the extra already asked for — so the
+            // answer doesn't chase its own tail)
+            let want = max(0, min(400, (v + 15) - (a + queued - delay)))
             if abs(want - delay) > 40 {
                 if offSince == nil { offSince = Date() }
                 if let since = offSince, Date().timeIntervalSince(since) > 3 {
@@ -587,12 +589,15 @@ final class CallStore {
     /// ("voice: name — … packets, … lost, longest gap …"): a voice that
     /// runs dry while its packets arrive fine is a problem on the phone; one
     /// whose packets come late or get lost is the network.
+    @ObservationIgnored private var playbackLog: Task<Void, Never>?
+
     private func logPlayback(_ board: String) {
         let engine = self.engine
-        Task { [weak self] in
+        playbackLog?.cancel() // one at a time (leaving and rejoining quickly left two)
+        playbackLog = Task { [weak self] in
             while true {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard let self, self.boardID == board else { return }
+                guard !Task.isCancelled, let self, self.boardID == board else { return }
                 let line = engine.playbackStats()
                     .map { "\($0.key): ran dry \($0.dry)×, cushion \($0.cushionMs) ms, queued \($0.queuedMs) ms" }
                     .joined(separator: " | ")

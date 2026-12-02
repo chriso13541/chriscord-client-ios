@@ -485,6 +485,8 @@ final class RemoteVoice {
     static let step = 48 * 20      // grows and shrinks 20 ms at a time
     static let maxMargin = 48 * 200
     static let calm = 48_000 * 15  // 15 s without running dry: shrink
+    static let streamStartMargin = 48 * 80   // a stream's sound starts with 120 ms in all
+    static let streamMaxMargin = 48 * 400
 
     let channels: Int
     let decoder: OpaquePointer
@@ -505,6 +507,7 @@ final class RemoteVoice {
     private var fade = 0  // frames left of a fade-in
     private var highFor = 0
     private var frac = 0.0 // position between frames (a stream, playing a touch fast or slow)
+    private var streamStarted = false
 
     var queuedMs: Double { (Double(count) - frac) / 48 }
 
@@ -563,9 +566,12 @@ final class RemoteVoice {
         }
         let take = min(n, count)
         let ch = channels
+        // Running out: the last 5 ms fade to silence (a hard stop clicks).
+        let fadeOutFrom = take < n ? max(0, take - 240) : Int.max
         for i in 0..<take {
             var g = volume
             if fade > 0 { g *= Float(240 - fade) / 240; fade -= 1 }
+            if i >= fadeOutFrom { g *= Float(take - i) / Float(max(1, take - fadeOutFrom)) }
             let at = ((head + i) % Self.capacity) * ch
             let l = ring[at] * g
             left[i] += l
@@ -599,7 +605,17 @@ extension RemoteVoice {
     /// it plays up to 3% slower or faster until it's there, which nobody
     /// hears — the desktop's way (syncRate in voice.go). Only a real gap (no
     /// sound arriving) makes it wait and start again.
+    ///
+    /// Its cushion adapts like a voice's, but starts bigger and grows faster:
+    /// a sharer's computer sends its sound in uneven bursts (gaps of 150–250
+    /// ms are normal), and each time the sound ran dry it stopped and
+    /// started again — the crackle. The picture follows the sound, so a
+    /// bigger cushion delays both, and they stay in step.
     fileprivate func readSteady(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count n: Int, volume: Float) -> Bool {
+        if !streamStarted {
+            streamStarted = true
+            margin = Self.streamStartMargin
+        }
         if priming {
             guard count >= target else { return false }
             priming = false
@@ -612,6 +628,10 @@ extension RemoteVoice {
         let rate = off > 48 * 15 ? 1.03 : (off < -48 * 15 ? 0.97 : 1.0)
         var pos = frac
         var made = 0
+        // About to run out: what's left fades to silence over its last 5 ms
+        // instead of stopping dead (a hard stop clicks).
+        let canMake = count > 1 ? min(n, Int((Double(count - 1) - pos) / rate) + 1) : 0
+        let fadeOutFrom = canMake < n ? max(0, canMake - 240) : Int.max
         for i in 0..<n {
             let i0 = Int(pos)
             guard i0 + 1 < count else { break }
@@ -620,6 +640,7 @@ extension RemoteVoice {
             let b = ((head + i0 + 1) % Self.capacity) * 2
             var g = volume
             if fade > 0 { g *= Float(240 - fade) / 240; fade -= 1 }
+            if i >= fadeOutFrom { g *= Float(canMake - i) / Float(max(1, canMake - fadeOutFrom)) }
             left[i] += (ring[a] * (1 - t) + ring[b] * t) * g
             right[i] += (ring[a + 1] * (1 - t) + ring[b + 1] * t) * g
             pos += rate
@@ -629,7 +650,20 @@ extension RemoteVoice {
         head = (head + used) % Self.capacity
         count -= used
         frac = pos - Double(Int(pos))
-        if made < n { priming = true; dry += 1 } // nothing arriving: wait for a cushion again
+        sinceDry += made
+        if made < n {
+            // Ran dry. Still arriving a moment ago: the sound comes in
+            // bursts, so keep a bigger cushion (40 ms more, up to 400).
+            if CACurrentMediaTime() - lastWrite < 0.5 {
+                margin = min(Self.streamMaxMargin, margin + 2 * Self.step)
+            }
+            dry += 1
+            sinceDry = 0
+            priming = true // wait for a cushion again
+        } else if sinceDry > 2 * Self.calm, margin > Self.streamStartMargin {
+            margin -= Self.step // 30 s without running dry: 20 ms less
+            sinceDry = 0
+        }
         return made > 0
     }
 
