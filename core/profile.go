@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -59,6 +60,15 @@ func metaInt(m map[string]interface{}, k string) int64 {
 func metaStr(m map[string]interface{}, k string) string {
 	s, _ := m[k].(string)
 	return s
+}
+
+// OwnTint is this account's own profile colour (#rrggbb, or "" for none):
+// what the desktop paints your call tile with.
+func (c *Client) OwnTint() string {
+	if t := strings.ToLower(metaStr(c.readMeta(), "tint")); isHexColour(t) {
+		return t
+	}
+	return ""
 }
 
 // OwnAvatar is this account's own picture (nil if it has none).

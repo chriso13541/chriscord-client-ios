@@ -47,18 +47,18 @@ struct VoiceChannelRow: View {
             .accessibilityLabel(here ? "\(board.name), open the call" : "Join \(board.name)")
 
             if !people.isEmpty || !dropped.isEmpty {
-                // The people: tapping them opens the call too.
-                Button { call.open(board) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(people + dropped, id: \.self) { user in
-                            VoiceOccupantRow(user: user, boardID: board.id, dropped: dropped.contains(user))
-                        }
+                // The people: tapping one opens the call too; holding one
+                // opens their menu (volume, mute for you, moderation).
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(people + dropped, id: \.self) { user in
+                        VoiceOccupantRow(user: user, boardID: board.id, dropped: dropped.contains(user))
+                            .contentShape(Rectangle())
+                            .onTapGesture { call.open(board) }
+                            .onLongPressGesture(minimumDuration: 0.4) { call.openMenu(for: user) }
                     }
-                    .padding(.leading, 30)
-                    .padding(.bottom, 4)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .padding(.leading, 30)
+                .padding(.bottom, 4)
             }
         }
         .padding(.horizontal, 8)
@@ -99,7 +99,7 @@ private struct VoiceOccupantRow: View {
 
 /// Red mic / headset icons for someone muted or deafened (server-muted
 /// shows the same, dimmer).
-private struct MuteBadges: View {
+struct MuteBadges: View {
     let user: String
     let status: PeerMute
     var size: CGFloat = 16
@@ -108,6 +108,10 @@ private struct MuteBadges: View {
     var body: some View {
         let call = store.call
         HStack(spacing: 3) {
+            if user != call.me, call.audio(user).muted {
+                Icon("volume_off", size: size).foregroundStyle(store.palette.textMuted)
+                    .accessibilityLabel("Muted by you")
+            }
             if call.serverMuted.contains(user) {
                 Icon("mic_off", size: size).foregroundStyle(Color.ccRed.opacity(0.6))
             } else if status.muted || status.deafened {
@@ -144,6 +148,14 @@ struct CallOverlay: View {
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.presented)
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.inCall)
+        // Holding someone (their tile, or their row in the drawer).
+        .sheet(item: Binding(get: { call.menuUser.map(ProfileTarget.init) },
+                             set: { call.menuUser = $0?.id })) { CallUserSheet(user: $0.id) }
+        // "View profile" from that menu, once it's down.
+        .background(
+            Color.clear.sheet(item: Binding(get: { call.profileUser.map(ProfileTarget.init) },
+                                            set: { call.profileUser = $0?.id })) { ProfileSheet(username: $0.id) }
+        )
         // The whole screen, even with nothing in it (no call): the modals
         // below are laid out in this view's size, and an empty ZStack has
         // none, which squeezed them into a sliver. Empty space takes no
@@ -319,8 +331,10 @@ struct CallScreen: View {
     }
 }
 
-/// One person in the call: their picture on a card, their name, their mute
-/// and deafen, a green outline while they talk.
+/// One person in the call, styled like the desktop's tiles: their picture
+/// on a tile of their profile colour (else their own colour), their name
+/// in a chip at the bottom left with their mute and deafen, outlined green
+/// while they talk. Hold it for their menu.
 private struct ParticipantTile: View {
     let user: String
     let side: CGFloat
@@ -328,18 +342,18 @@ private struct ParticipantTile: View {
 
     var body: some View {
         let call = store.call
-        let p = store.palette
         let talking = call.speaking.contains(user)
         let st = call.status(user)
         let peer = call.encryption.peers.first { $0.user == user }
+        let tile = call.tileColor(user)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         ZStack {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(AvatarView.color(for: user).opacity(0.28))
-                .background(p.bgMid, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-            AvatarView(username: user, size: side * 0.48)
-                .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
-                .scaleEffect(talking ? 1.04 : 1)
-            VStack {
+            shape.fill(tile.color)
+            // The desktop darkens the colour a little (less for a chosen one).
+            shape.fill(.black.opacity(tile.tinted ? 0.1 : 0.28))
+            AvatarView(username: user, size: side * 0.42)
+                .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+            VStack(alignment: .leading) {
                 HStack {
                     Spacer()
                     if let peer, peer.status != "ok" {
@@ -347,26 +361,29 @@ private struct ParticipantTile: View {
                     }
                 }
                 Spacer()
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
+                    AvatarView(username: user, size: 18)
                     Text(user == call.me ? "\(store.displayName(user)) (you)" : store.displayName(user))
                         .lineLimit(1)
                     MuteBadges(user: user, status: st, size: 15)
                 }
-                .font(.subheadline.weight(.semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(.black.opacity(0.45), in: Capsule())
+                .padding(.leading, 5).padding(.trailing, 8).padding(.vertical, 4)
+                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
             }
-            .padding(10)
+            .padding(8)
         }
         .frame(width: side, height: side)
-        .overlay(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .strokeBorder(Color.ccGreen, lineWidth: talking ? 3.5 : 0)
-        )
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.ccGreen, lineWidth: talking ? 2.5 : 0))
         .animation(.easeOut(duration: 0.15), value: talking)
+        .contentShape(shape)
+        .onLongPressGesture(minimumDuration: 0.4) { call.openMenu(for: user) }
+        .task(id: user) { await call.loadTint(user) }
         .accessibilityElement(children: .combine)
         .accessibilityValue(talking ? "talking" : (st.deafened ? "deafened" : (st.muted ? "muted" : "")))
+        .accessibilityAction(named: "Options") { call.openMenu(for: user) }
     }
 }
 
@@ -517,9 +534,11 @@ struct FloatingCallTile: View {
             let center = call.tileCenter ?? home
             ZStack {
                 RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(AvatarView.color(for: user).opacity(0.3))
-                    .background(p.bgMid, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                    .fill(call.tileColor(user).color)
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(.black.opacity(call.tileColor(user).tinted ? 0.1 : 0.28))
                 AvatarView(username: user, size: side * 0.6)
+                    .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
                     .id(user)
                     .transition(.scale.combined(with: .opacity))
                 VStack {
@@ -552,6 +571,7 @@ struct FloatingCallTile: View {
             .position(x: center.x + dragging.width, y: center.y + dragging.height)
             .animation(.easeOut(duration: 0.15), value: talking)
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: user)
+            .task(id: user) { await call.loadTint(user) }
             .gesture(
                 DragGesture(minimumDistance: 4)
                     .onChanged { dragging = $0.translation }
@@ -679,5 +699,161 @@ struct CallEncryptionSheet: View {
         case "waiting": return .secondary
         default: return .ccYellow
         }
+    }
+}
+
+// MARK: - Someone's menu
+
+/// Holding someone in a call: how loud they are for you, muting them for
+/// you, and — if your roles allow it and you outrank them — server mute,
+/// server deafen, moving them and disconnecting them (the desktop's
+/// right-click menu on a call member).
+struct CallUserSheet: View {
+    let user: String
+    @Environment(ChatStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmDisconnect = false
+
+    var body: some View {
+        let call = store.call
+        let p = store.palette
+        let me = user == call.me
+        let mod = call.canModerate(user)
+        let inVoice = call.channels.values.contains { $0.contains(user) }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                AvatarView(username: user, size: 52)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.displayName(user))
+                        .font(.title3.weight(.heavy))
+                        .foregroundStyle(p.textStrong)
+                        .lineLimit(1)
+                    if store.displayName(user) != user {
+                        Text(user).font(.caption).foregroundStyle(p.textMuted)
+                    }
+                }
+                Spacer()
+                CircleButton(icon: "close", label: "Close", size: 32) { dismiss() }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if me {
+                        FieldNote("Your microphone's level is kept steady by iOS's call processing. Your mute and deafen are along the bottom of the call.")
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
+                    } else {
+                        audioCard
+                    }
+                    if inVoice, mod.mute || mod.deafen || mod.move {
+                        moderationCard(mod)
+                    }
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { call.profileUser = user }
+                    } label: {
+                        IconLabel("View profile", icon: "person")
+                    }
+                    .buttonStyle(.chriscord(.ghost, large: true, fill: true))
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
+            }
+        }
+        .background(p.bgDark)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(p.bgDark)
+        .presentationCornerRadius(24)
+        .chriscordConfirm(isPresented: $confirmDisconnect, title: "Disconnect \(store.displayName(user))?",
+                          message: "They'll be taken out of the call. They can join again unless their roles stop them.",
+                          confirm: "Disconnect", destructive: true) {
+            call.move(user, to: nil)
+            dismiss()
+        }
+    }
+
+    /// Mute for you, and their volume (0–200%, like the desktop's).
+    private var audioCard: some View {
+        let call = store.call
+        let p = store.palette
+        let a = call.audio(user)
+        return VStack(alignment: .leading, spacing: 12) {
+            ToggleRow(label: "Mute",
+                      isOn: Binding(get: { call.audio(user).muted }, set: { _ in call.toggleLocalMute(user) }),
+                      detail: "Only for you. Nobody else is affected.")
+            Rectangle().fill(p.border).frame(height: 1)
+            HStack {
+                FieldLabel("User volume")
+                Spacer()
+                Text("\(Int((a.volume * 100).rounded()))%")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(a.volume == 1 ? p.textMuted : p.textStrong)
+            }
+            HStack(spacing: 10) {
+                Icon("volume_off", size: 18).foregroundStyle(p.textMuted)
+                Slider(value: Binding(get: { call.audio(user).volume },
+                                      set: { call.setVolume(($0 * 20).rounded() / 20, for: user) }),
+                       in: 0...2)
+                    .tint(p.accent)
+                Icon("volume_up", size: 18).foregroundStyle(p.textMuted)
+            }
+            .opacity(a.muted ? 0.45 : 1)
+            if a.volume != 1 {
+                Button("Reset to 100%") { call.setVolume(1, for: user) }
+                    .buttonStyle(.chriscord(.link))
+            }
+        }
+        .padding(14)
+        .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func moderationCard(_ mod: (mute: Bool, deafen: Bool, move: Bool)) -> some View {
+        let call = store.call
+        let p = store.palette
+        let targets = mod.move ? call.moveTargets(for: user) : []
+        return VStack(alignment: .leading, spacing: 12) {
+            if mod.mute {
+                ToggleRow(label: "Server mute",
+                          isOn: Binding(get: { call.serverMuted.contains(user) }, set: { call.serverMute(user, $0) }),
+                          detail: "Nobody hears them until it's lifted.")
+            }
+            if mod.deafen {
+                ToggleRow(label: "Server deafen",
+                          isOn: Binding(get: { call.serverDeafened.contains(user) }, set: { call.serverDeafen(user, $0) }),
+                          detail: "They hear nobody until it's lifted.")
+            }
+            if !targets.isEmpty {
+                Rectangle().fill(p.border).frame(height: 1)
+                FieldLabel("Move to")
+                ForEach(targets) { board in
+                    Button {
+                        call.move(user, to: board)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Icon("volume_up", size: 18).foregroundStyle(p.textMuted)
+                            Text(board.name).foregroundStyle(p.text).lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(ChromePressStyle())
+                }
+            }
+            if mod.move {
+                Button { confirmDisconnect = true } label: {
+                    IconLabel("Disconnect", icon: "call_end")
+                }
+                .buttonStyle(.chriscord(.danger, large: true, fill: true))
+            }
+        }
+        .padding(14)
+        .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
     }
 }

@@ -11,6 +11,13 @@ struct PeerMute: Codable, Hashable {
     var deafened: Bool
 }
 
+/// How loud someone plays for you, and whether you've muted them — on
+/// this iPhone only, nobody else is affected (the desktop's userAudio).
+struct UserAudio: Codable, Equatable {
+    var volume: Double = 1   // 1 = 100%, up to 2
+    var muted = false
+}
+
 /// The call's encryption (core/voice_crypto.go's snapshot).
 struct CallEncryption: Decodable, Equatable {
     struct Peer: Decodable, Equatable, Hashable {
@@ -72,8 +79,23 @@ final class CallStore {
     var muted = UserDefaults.standard.bool(forKey: "voiceMuted")
     var deafened = UserDefaults.standard.bool(forKey: "voiceDeafened")
 
+    /// Per-person volume and mute, kept on this iPhone by username.
+    var userAudio: [String: UserAudio] = {
+        guard let d = UserDefaults.standard.data(forKey: "userAudio"),
+              let m = try? JSONDecoder().decode([String: UserAudio].self, from: d) else { return [:] }
+        return m
+    }()
+    /// Each person's profile colour for their tile (#rrggbb, "" for none),
+    /// as the desktop paints them.
+    var tints: [String: String] = [:]
+    @ObservationIgnored private var tintLoads: Set<String> = []
+
     /// The call screen is up (false: the little tile floats instead).
     var presented = false
+    /// Whose menu is open (holding their tile or their row).
+    var menuUser: String?
+    /// Whose profile to show (from that menu).
+    var profileUser: String?
     /// Where the little tile sits (its centre), once it's been dragged.
     var tileCenter: CGPoint?
 
@@ -108,6 +130,96 @@ final class CallStore {
         }
         engine.muted = muted
         engine.deafened = deafened
+        for (user, a) in userAudio { engine.setVolume(Float(a.muted ? 0 : a.volume), for: user) }
+    }
+
+    // MARK: - Per-person settings
+
+    func openMenu(for user: String) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        menuUser = user
+    }
+
+    func audio(_ user: String) -> UserAudio { userAudio[user] ?? UserAudio() }
+
+    func setVolume(_ volume: Double, for user: String) {
+        var a = audio(user)
+        a.volume = min(2, max(0, volume))
+        saveAudio(a, for: user)
+    }
+
+    func toggleLocalMute(_ user: String) {
+        var a = audio(user)
+        a.muted.toggle()
+        saveAudio(a, for: user)
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    private func saveAudio(_ a: UserAudio, for user: String) {
+        userAudio[user] = (a == UserAudio()) ? nil : a
+        engine.setVolume(Float(a.muted ? 0 : a.volume), for: user)
+        if let d = try? JSONEncoder().encode(userAudio) { UserDefaults.standard.set(d, forKey: "userAudio") }
+    }
+
+    /// Their tile's colour: their profile colour, else their picture-less
+    /// colour (the desktop's avatarColour).
+    func tileColor(_ user: String) -> (color: Color, tinted: Bool) {
+        if let t = tints[user], !t.isEmpty { return (Color(hex: t), true) }
+        return (AvatarView.color(for: user), false)
+    }
+
+    func loadTint(_ user: String) async {
+        guard tints[user] == nil, !tintLoads.contains(user), let chat else { return }
+        tintLoads.insert(user)
+        defer { tintLoads.remove(user) }
+        var t = ""
+        if user == me { t = core.c.ownTint() }
+        if t.isEmpty, let card = try? await chat.userCard(user) { t = card.tint ?? "" }
+        tints[user] = t
+    }
+
+    /// Their profile changed: their tile's colour is fetched again.
+    func profileChanged(_ user: String) {
+        tints[user] = nil
+        if participants.contains(user) { Task { await loadTint(user) } }
+    }
+
+    // MARK: - Moderating (server mute / deafen, move, disconnect)
+
+    /// The other voice channels someone can be moved to.
+    func moveTargets(for user: String) -> [Board] {
+        let here = channels.first { $0.value.contains(user) }?.key
+        return (chat?.rooms ?? []).filter(\.isVoice).flatMap(\.boards).filter { $0.id != here }
+    }
+
+    /// What moderation you're offered for them (and the server allows).
+    func canModerate(_ user: String) -> (mute: Bool, deafen: Bool, move: Bool) {
+        guard let chat, chat.permsV2, chat.outranks(user) else { return (false, false, false) }
+        return (chat.can(Perm.muteMembers), chat.can(Perm.deafenMembers), chat.can(Perm.moveMembers))
+    }
+
+    func serverMute(_ user: String, _ on: Bool) {
+        moderate(on ? "server mute them" : "lift the server mute") { try $0.c.serverMuteMember(user, muted: on) }
+    }
+
+    func serverDeafen(_ user: String, _ on: Bool) {
+        moderate(on ? "server deafen them" : "lift the server deafen") { try $0.c.serverDeafenMember(user, deafened: on) }
+    }
+
+    /// Moves them to another voice channel, or with nil disconnects them.
+    func move(_ user: String, to board: Board?) {
+        moderate(board == nil ? "disconnect them" : "move them") { try $0.c.moveMember(user, boardID: board?.id ?? "") }
+    }
+
+    private func moderate(_ what: String, _ work: @escaping @Sendable (Core) throws -> Void) {
+        let core = self.core
+        Task {
+            do {
+                try await background { try work(core) }
+            } catch {
+                self.chat?.notice = "Couldn’t \(what): \(error.localizedDescription)"
+            }
+        }
     }
 
     var me: String { chat?.username ?? "" }

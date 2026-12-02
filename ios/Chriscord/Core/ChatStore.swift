@@ -129,6 +129,10 @@ final class ChatStore {
 
     // Roles: what you're allowed to do, and name colours.
     var myPermissions = Perm.defaults
+    /// Each person's highest role's position (not @everyone), for who can
+    /// moderate whom; and whether the server has per-role permissions.
+    var topRolePositions: [String: Double] = [:]
+    var permsV2 = false
     var nameColors: [String: Color] = [:]
     /// Everyone's roles, most senior first (for their profile card).
     var userRoles: [String: [RoleTag]] = [:]
@@ -381,7 +385,15 @@ final class ChatStore {
             }
         }
         userRoles = tags
+        var tops: [String: Double] = [:]
+        for (user, ids) in members {
+            let positions = roles.filter { ids.contains(($0["id"] as? String) ?? "") && !(($0["is_default"] as? Bool) ?? false) }
+                .compactMap { $0["position"] as? Double }
+            if let top = positions.max() { tops[user] = top }
+        }
+        topRolePositions = tops
         let version = (d["permissions_version"] as? Double).map(Int.init) ?? 0
+        permsV2 = version >= 2
         var perms = (d["my_permissions"] as? Double).map(Int.init) ?? Perm.defaults
         perms |= version < 2 ? Perm.legacyFree : (version < 3 ? Perm.listen : 0)
         if perms & Perm.admin != 0 { perms = Perm.all }
@@ -389,6 +401,15 @@ final class ChatStore {
     }
 
     func can(_ p: Int) -> Bool { myPermissions & p == p }
+
+    /// Whether you're above them (the desktop's outranks): the owner is above
+    /// everyone; otherwise your highest role has to be higher than theirs.
+    /// The server checks the same.
+    func outranks(_ user: String) -> Bool {
+        guard !username.isEmpty, user != username, user != members.owner else { return false }
+        if username == members.owner { return true }
+        return (topRolePositions[username] ?? -1) > (topRolePositions[user] ?? -1)
+    }
 
     // MARK: - Members
 
@@ -781,6 +802,8 @@ final class ChatStore {
         serverBanner = nil
         nameColors = [:]
         userRoles = [:]
+        topRolePositions = [:]
+        permsV2 = false
         profileRequest = nil
         myPermissions = Perm.defaults
         customEmojis = [:]
@@ -1152,6 +1175,7 @@ final class ChatStore {
             if let d = [String: String].decode(payload), let user = d["username"] {
                 AvatarCache.shared.invalidate(user)
                 avatarVersions[user, default: 0] += 1
+                call.profileChanged(user) // their call tile's colour
             }
         case "reaction":
             guard let d = payload.data(using: .utf8),
@@ -1219,6 +1243,7 @@ enum Perm {
     static let send = 1, attach = 2, react = 4, manage = 8, connect = 16, kick = 32, ban = 64, pin = 128, admin = 256
     static let view = 1 << 11, history = 1 << 12, invite = 1 << 13, nick = 1 << 14, embed = 1 << 16
     static let speak = 1 << 17, video = 1 << 18, listen = 1 << 23
+    static let muteMembers = 1 << 19, deafenMembers = 1 << 20, moveMembers = 1 << 21
     static let all = (1 << 26) - 1
     static let defaults = send | attach | react | connect | pin | view | history | invite | nick | embed | speak | video | listen
     static let legacyFree = view | history | invite | nick | embed | speak | video | listen

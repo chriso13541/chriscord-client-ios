@@ -625,3 +625,24 @@ func (s *voiceSession) drain(track *webrtc.TrackRemote) {
 		}
 	}
 }
+
+// ── Moderating someone in a call (the desktop's moderation.go) ────────────
+// The server checks your permissions and that you outrank them.
+
+// ServerMuteMember server-mutes (or unmutes) someone: nobody hears them
+// until it's lifted. Needs Mute Members.
+func (c *Client) ServerMuteMember(user string, muted bool) error {
+	return c.writeJSON(map[string]interface{}{"type": "voice_server_mute", "target": user, "muted": muted})
+}
+
+// ServerDeafenMember server-deafens (or undeafens) someone: they hear no
+// one until it's lifted. Needs Deafen Members.
+func (c *Client) ServerDeafenMember(user string, deafened bool) error {
+	return c.writeJSON(map[string]interface{}{"type": "voice_server_deafen", "target": user, "deafened": deafened})
+}
+
+// MoveMember moves someone in a call to another voice channel, or
+// disconnects them from voice (boardID ""). Needs Move Members.
+func (c *Client) MoveMember(user, boardID string) error {
+	return c.writeJSON(map[string]interface{}{"type": "voice_move", "target": user, "board_id": boardID})
+}
