@@ -23,6 +23,8 @@ struct ChatView: View {
     /// Scrolled more than 70 messages up from the newest (Jump to present
     /// shows), and how many new ones have come in below meanwhile.
     @State private var farFromBottom = false
+    /// Scrolling turned off for a moment, to stop a flick (see olderPrepended).
+    @State private var holdScroll = false
     @State private var newBelow = 0
     /// Keeps a jumped-to message centred while the rows around it settle.
     @State private var jumpTask: Task<Void, Never>?
@@ -222,8 +224,22 @@ struct ChatView: View {
             // This also ends the flick there, like reaching the end of a list.
             .onChange(of: store.olderPrepended) { _, _ in
                 guard let id = visible.id else { return }
+                // Mid-flick (your finger's off and it's coasting): stop it
+                // here. Putting your place back doesn't stop a coasting
+                // scroll by itself — it carried on into the new messages and
+                // set off the next page, about 100 messages up in one flick.
+                // Turning scrolling off for a moment does stop it. Not while
+                // your finger's on the screen: that's you scrolling.
+                let coasting = visible.phase == .decelerating
+                if coasting {
+                    holdScroll = true
+                    visible.waitForNewScroll = true // no more pages until you scroll again
+                }
                 proxy.scrollTo(id, anchor: .top)
-                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) } // once laid out
+                DispatchQueue.main.async {
+                    proxy.scrollTo(id, anchor: .top) // once laid out
+                    if coasting { holdScroll = false }
+                }
             }
             // A page arrived: if you're still near the top (it was a short
             // one), keep going.
@@ -242,11 +258,14 @@ struct ChatView: View {
                 if composerFocused { composerFocused = false }
             })
             .onScrollPhaseChange { _, phase in
+                visible.phase = phase
                 if phase == .interacting {
                     userScrolled = true
+                    visible.waitForNewScroll = false
                     jumpTask?.cancel() // you've taken over
                 }
             }
+            .scrollDisabled(holdScroll)
             .onScrollGeometryChange(for: Bool.self) { geo in
                 // within ~a screen of the bottom
                 geo.contentOffset.y + geo.containerSize.height > geo.contentSize.height - 600
@@ -337,7 +356,7 @@ struct ChatView: View {
     /// (the placeholder's "Try again", or the network coming back, does that).
     private func loadOlderIfNear() {
         guard userScrolled, store.historyLoaded, !store.reachedTop, !store.loadingOlder, !store.olderFailed,
-              Date().timeIntervalSince(visible.lastLoad) > 0.4,
+              Date().timeIntervalSince(visible.lastLoad) > 0.4, !visible.waitForNewScroll,
               let id = visible.id, store.messages.prefix(40).contains(where: { $0.id == id }) else { return }
         visible.lastLoad = Date()
         Task { await store.loadOlder() }
@@ -521,6 +540,11 @@ struct ChatView: View {
 /// The oldest message on screen (a box, so changing it doesn't redraw).
 final class VisibleTop {
     var id: String?
+    /// What the scrolling's doing: finger on (.interacting), coasting
+    /// after a flick (.decelerating), still (.idle)…
+    var phase: ScrollPhase = .idle
+    /// A flick was stopped where a page went in: none more until a new scroll.
+    var waitForNewScroll = false
     /// When the last older page was asked for (no more than one per 0.4 s).
     var lastLoad = Date.distantPast
 }

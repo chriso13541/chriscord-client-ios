@@ -1505,7 +1505,10 @@ final class ChatStore {
                 return
             }
             guard viewingLive else { return } // looking at older messages: keep them
-            if showingCached, h.joined == true, let first = h.messages.first {
+            // (Or it overlaps what's showing, which is one unbroken stretch:
+            // the same thing, seen from here.)
+            if showingCached, let first = h.messages.first,
+               h.joined == true || messages.contains(where: { $0.id == first.id }) {
                 // It carries on from the kept history showing: the older
                 // messages above it stay, and so does where you've scrolled.
                 messages = messages.filter { $0.id < first.id } + h.messages
