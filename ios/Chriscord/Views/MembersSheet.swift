@@ -59,7 +59,9 @@ struct ChannelSheet: View {
             }
         }
         .background(p.bgDark)
-        .presentationDetents([.medium, .large])
+        // Opens about 70% of the way up (more of the list at once); drag up
+        // for the full screen.
+        .presentationDetents([.fraction(0.7), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(p.bgDark)
         .presentationCornerRadius(24)

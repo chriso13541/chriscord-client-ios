@@ -165,8 +165,12 @@ private struct ImagePage: View {
         .task(id: attachment.id) {
             do {
                 let url = try await store.fileURL(for: attachment)
-                // Big enough to zoom into, without decoding a huge photo at full size.
-                image = await Task.detached { Thumbnailer.downsample(url, maxPixel: 3000) }.value
+                // Big enough to zoom into, without decoding a huge photo at
+                // full size. A GIF (or animated PNG / WebP) plays: all its
+                // frames, a little smaller, as one moving picture.
+                image = await Task.detached {
+                    Thumbnailer.animated(url, maxPixel: 1200) ?? Thumbnailer.downsample(url, maxPixel: 3000)
+                }.value
                 failed = image == nil
             } catch {
                 failed = true
@@ -234,6 +238,50 @@ enum Thumbnailer {
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
         return UIImage(cgImage: cg)
+    }
+
+    /// A moving picture (GIF, APNG, animated WebP) as one animated UIImage,
+    /// which a UIImageView plays by itself; nil if it has only one frame.
+    /// Frames are decoded at up to maxPixel, and at most 400 of them (and
+    /// about 150 MB of pixels), so a huge GIF can't run the phone out of memory.
+    nonisolated static func animated(_ url: URL, maxPixel: Int) -> UIImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let count = CGImageSourceGetCount(src)
+        guard count > 1 else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        var frames: [UIImage] = []
+        var total = 0.0
+        var bytes = 0
+        for i in 0..<min(count, 400) {
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, i, opts as CFDictionary) else { continue }
+            bytes += cg.bytesPerRow * cg.height
+            if bytes > 150 << 20 { break }
+            frames.append(UIImage(cgImage: cg))
+            total += frameDelay(src, i)
+        }
+        guard frames.count > 1 else { return frames.first }
+        return UIImage.animatedImage(with: frames, duration: max(total, 0.1))
+    }
+
+    /// How long one frame shows, as browsers do it (0 or nearly: 100 ms).
+    nonisolated private static func frameDelay(_ src: CGImageSource, _ i: Int) -> Double {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any] else { return 0.1 }
+        for key in [kCGImagePropertyGIFDictionary, kCGImagePropertyPNGDictionary, kCGImagePropertyWebPDictionary] {
+            if let d = props[key] as? [CFString: Any] {
+                let unclamped = (d[kCGImagePropertyGIFUnclampedDelayTime] ?? d[kCGImagePropertyAPNGUnclampedDelayTime]
+                                 ?? d[kCGImagePropertyWebPUnclampedDelayTime]) as? Double
+                let delay = (d[kCGImagePropertyGIFDelayTime] ?? d[kCGImagePropertyAPNGDelayTime]
+                             ?? d[kCGImagePropertyWebPDelayTime]) as? Double
+                let v = unclamped ?? delay ?? 0.1
+                return v < 0.02 ? 0.1 : v
+            }
+        }
+        return 0.1
     }
 }
 
