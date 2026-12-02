@@ -1,0 +1,209 @@
+import Foundation
+
+// Server plugins (the Go core's plugins.go): their commands, typed in the
+// message box like the desktop's — "/music play lofi" — with suggestions
+// as you type, sent to the plugin (end-to-end encrypted when it takes
+// lanes), and posted in the channel too so everyone sees what was asked.
+
+struct PluginArg: Codable, Hashable {
+    var name: String
+    var description: String?
+    /// text, number or choice
+    var type: String?
+    var mustGive: Bool?
+    var choices: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case name, description, type, choices
+        case mustGive = "required"
+    }
+
+    var kind: String { type ?? "text" }
+    var isRequired: Bool { mustGive ?? false }
+}
+
+struct PluginCommandSpec: Codable, Hashable {
+    var name: String
+    var description: String?
+    var args: [PluginArg]?
+
+    var arguments: [PluginArg] { args ?? [] }
+}
+
+struct ServerPlugin: Codable, Identifiable, Hashable {
+    struct Panel: Codable, Hashable { var title: String? }
+
+    var id: String
+    var name: String?
+    var description: String?
+    var connected: Bool?
+    var lanes: Bool?
+    var lanesOK: Bool?
+    var commands: [PluginCommandSpec]?
+    var panel: Panel?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, description, connected, lanes, commands, panel
+        case lanesOK = "lanes_ok"
+    }
+
+    /// What it's called (its panel's title, else its name).
+    var title: String {
+        if let t = panel?.title, !t.isEmpty { return t }
+        if let n = name, !n.isEmpty { return n }
+        return id
+    }
+    var encrypted: Bool { (lanes ?? false) && (lanesOK ?? false) }
+    var commandList: [PluginCommandSpec] { commands ?? [] }
+}
+
+struct PluginListResponse: Codable { var plugins: [ServerPlugin] }
+
+/// A plugin event from Go (plugin_reply, plugin_notice, plugins_updated).
+struct PluginEvent: Decodable {
+    var type: String
+    var plugin: String?
+    var id: String?
+    var content: String?
+    var text: String?
+    var error: Bool?
+    var boardID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, plugin, id, content, text, error
+        case boardID = "board_id"
+    }
+}
+
+/// The answer box above the message box: what you asked a plugin, then
+/// what it said (only you see it — what you asked is posted in the channel).
+struct PluginReply: Equatable {
+    var plugin: String
+    var name: String
+    var asked: String?
+    var text: String?
+    var pending: Bool
+    var error: Bool
+    var at = Date()
+}
+
+/// What's typed in the message box, read as a plugin command (the desktop's
+/// parsePluginCommand): "/<plugin> <command> <arguments>". The arguments go
+/// in order, one word each, the last text one taking the rest of the line.
+struct ParsedPluginCommand {
+    var ns: String            // the plugin's name as typed
+    var plugin: ServerPlugin?
+    var nsDone: Bool          // a space after its name
+    var cmdText = ""
+    var cmd: PluginCommandSpec?
+    var cmdDone = false       // a space after the command
+    var args: [String: String] = [:]
+    var argOrder: [String] = []
+    var missing: [String] = []
+    var bad: [String] = []
+    /// The argument being typed (index into cmd's args), and where it starts
+    /// in the text (a character offset).
+    var argIndex = -1
+    var argStart = 0
+    var argLength = 0
+
+    /// Plugins with commands, for the box.
+    static func commandPlugins(_ all: [ServerPlugin]) -> [ServerPlugin] {
+        all.filter { !$0.commandList.isEmpty }
+    }
+
+    /// nil: not a command (an ordinary message).
+    static func parse(_ text: String, plugins all: [ServerPlugin]) -> ParsedPluginCommand? {
+        let plugins = commandPlugins(all)
+        guard !plugins.isEmpty, text.first == "/", !text.contains("\n") else { return nil }
+        let chars = Array(text)
+        var i = 1
+        while i < chars.count, chars[i].isLetter || chars[i].isNumber || chars[i] == "-" { i += 1 }
+        let ns = String(chars[1..<i]).lowercased()
+        var j = i
+        while j < chars.count, chars[j].isWhitespace { j += 1 }
+        let nsDone = j > i
+        // Anything else right after the name ("/music!"): not a command.
+        if !nsDone, i < chars.count { return nil }
+        if ns.isEmpty && nsDone { return nil }
+        let plugin = ns.isEmpty ? nil : plugins.first { $0.id == ns }
+        if !ns.isEmpty, plugin == nil, nsDone || !plugins.contains(where: { $0.id.hasPrefix(ns) }) { return nil }
+        var r = ParsedPluginCommand(ns: ns, plugin: plugin, nsDone: nsDone)
+        guard let plugin, nsDone else { return r }
+
+        var k = j
+        while k < chars.count, !chars[k].isWhitespace { k += 1 }
+        r.cmdText = String(chars[j..<k])
+        let word = r.cmdText.lowercased()
+        r.cmd = plugin.commandList.first { $0.name == word }
+        var a = k
+        while a < chars.count, chars[a].isWhitespace { a += 1 }
+        r.cmdDone = a > k
+        if !r.cmdText.isEmpty, r.cmd == nil, r.cmdDone || !plugin.commandList.contains(where: { $0.name.hasPrefix(word) }) {
+            r.bad.append("\(plugin.title) has no command called \(r.cmdText)")
+        }
+        guard let cmd = r.cmd else { return r }
+
+        let args = cmd.arguments
+        var p = k
+        let end = { () -> Int in
+            var e = chars.count
+            while e > 0, chars[e - 1].isWhitespace { e -= 1 }
+            return e
+        }()
+        for (n, arg) in args.enumerated() {
+            while p < chars.count, chars[p].isWhitespace { p += 1 }
+            if p >= chars.count {
+                if arg.isRequired { r.missing.append(arg.name) }
+                if r.argIndex < 0, r.cmdDone { r.argIndex = n; r.argStart = p; r.argLength = 0 }
+                continue
+            }
+            var q: Int
+            if n == args.count - 1, arg.kind == "text" {
+                q = max(p, end)
+            } else {
+                q = p
+                while q < chars.count, !chars[q].isWhitespace { q += 1 }
+            }
+            let value = String(chars[p..<q])
+            r.args[arg.name] = value
+            r.argOrder.append(value)
+            // The last one typed is the one being typed (the caret's at the end).
+            r.argIndex = n; r.argStart = p; r.argLength = q - p
+            if arg.kind == "number", Double(value) == nil {
+                r.bad.append("“\(value)” isn’t a number (\(arg.name))")
+            } else if arg.kind == "choice", let choices = arg.choices, !choices.isEmpty, !choices.contains(value),
+                      !(q == chars.count && choices.contains(where: { $0.hasPrefix(value) })) {
+                r.bad.append("\(arg.name) is one of: \(choices.joined(separator: ", "))")
+            }
+            p = q
+            // Past it and on to the next (a space typed after it).
+            if p < chars.count, chars[p].isWhitespace, n + 1 < args.count {
+                var s = p
+                while s < chars.count, chars[s].isWhitespace { s += 1 }
+                if s >= chars.count { r.argIndex = n + 1; r.argStart = s; r.argLength = 0 }
+            }
+        }
+        while p < chars.count, chars[p].isWhitespace { p += 1 }
+        if p < chars.count { r.bad.append("/\(r.ns) \(cmd.name) doesn’t take that much") }
+        if r.argIndex < 0, !args.isEmpty { r.argIndex = 0; r.argStart = chars.count }
+        return r
+    }
+
+    /// The argument being typed.
+    var currentArg: PluginArg? {
+        guard let cmd, argIndex >= 0, argIndex < cmd.arguments.count else { return nil }
+        return cmd.arguments[argIndex]
+    }
+
+    /// Echo of what was asked, for the answer box.
+    var summary: String {
+        var s = "/\(ns) \(cmd?.name ?? "")"
+        if !argOrder.isEmpty { s += " " + argOrder.joined(separator: " ") }
+        return s
+    }
+
+    var argsJSON: String {
+        (try? String(data: JSONEncoder().encode(args), encoding: .utf8)) ?? "{}"
+    }
+}

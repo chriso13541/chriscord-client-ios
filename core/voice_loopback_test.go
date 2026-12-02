@@ -125,7 +125,7 @@ type streamSinkFunc struct {
 }
 
 func (f streamSinkFunc) OnStreamFrame(u string, b []byte, k bool, c float64) { f.frame(u, b, k, c) }
-func (f streamSinkFunc) OnStreamAudio(u string, b []byte, l int, c float64) { f.audio(u, b, l, c) }
+func (f streamSinkFunc) OnStreamAudio(u string, b []byte, l int, c float64)  { f.audio(u, b, l, c) }
 
 type sinkFunc func(user string, opus []byte, lost int)
 

@@ -7,23 +7,22 @@ package chriscord
 //     seed, so they're the same keys the desktop already published),
 //   - fetches each channel's sealed keys and opens the ones sealed for us,
 //   - decrypts messages and checks the writer's signature,
-//   - encrypts and signs outgoing messages with the channel's newest key.
-//
-// What it deliberately doesn't do yet (the desktop app does, and keeps doing
-// it for everyone while it's open):
-//   - start a new key generation for a channel (needs the signed member
-//     list, roster.go on desktop, to know who may get it),
-//   - share keys with newcomers (runPending),
-//   - the signed member list itself, so bot/plugin messages aren't labelled.
-// So the phone refuses to send rather than ever sending in the clear or
-// minting keys without the roster check.
+//   - encrypts and signs outgoing messages with the channel's newest key,
+//   - starts a channel's next key when it needs one (none yet, someone lost
+//     access, or the newest never reached us), sealed only for who the
+//     signed member list lets read the channel (roster_client.go),
+//   - shares the keys it holds with members who need them (runPending).
+// Without a signed member list that checks out, nobody gets keys from the
+// phone (or the desktop): it says why instead of sending.
 
 import (
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/url"
 	"os"
@@ -31,11 +30,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
-// errNeedsDesktop is returned by Send when the channel needs a new key that
-// only the desktop app can make for now.
-var errNeedsDesktop = errors.New("this channel needs a fresh encryption key, which the phone can't make yet — send one message from the desktop app, then try again")
+const noKeyNotice = "couldn't encrypt the message: "
 
 type boardKeys struct {
 	keys      map[int][]byte
@@ -58,6 +57,7 @@ type e2eState struct {
 	msgBoard  map[string]string     // message id → board (for editing)
 	msgFiles  map[string][]fileMeta // message id → its encrypted files (kept on edit)
 	changeT   *time.Timer
+	boardLock map[string]*sync.Mutex // one new key at a time per channel
 }
 
 func newE2E(c *Client) *e2eState {
@@ -79,6 +79,9 @@ func (e *e2eState) reset(scope string) {
 	e.msgUser = map[string]string{}
 	e.msgBoard = map[string]string{}
 	e.msgFiles = map[string][]fileMeta{}
+	if e.boardLock == nil {
+		e.boardLock = map[string]*sync.Mutex{}
+	}
 }
 
 func (e *e2eState) messageInfo(id string) (board string, files []fileMeta) {
@@ -389,7 +392,10 @@ func (e *e2eState) changed() {
 	if e.changeT != nil {
 		e.changeT.Stop()
 	}
-	e.changeT = time.AfterFunc(1500*time.Millisecond, e.retryLocked)
+	e.changeT = time.AfterFunc(1500*time.Millisecond, func() {
+		e.runPending()
+		e.retryLocked()
+	})
 	e.mu.Unlock()
 }
 
@@ -432,23 +438,175 @@ func (e *e2eState) seal(boardID, text string) (string, error) {
 	return e.sealFiles(boardID, text, nil)
 }
 
+func (e *e2eState) lockFor(board string) *sync.Mutex {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l := e.boardLock[board]
+	if l == nil {
+		l = &sync.Mutex{}
+		e.boardLock[board] = l
+	}
+	return l
+}
+
 func (e *e2eState) sealFiles(boardID, text string, files []fileMeta) (string, error) {
 	id := e.identity()
 	if id == nil {
 		return "", errors.New("not signed in")
 	}
 	e.ensurePublished()
-	bk, err := e.fetch(boardID) // fresh: whether someone just lost access matters
-	if err != nil {
-		return "", fmt.Errorf("couldn't encrypt the message: %w", err)
+	if why := e.c.roster.whyNoKeys(); why != "" {
+		return "", errors.New(noKeyNotice + why)
 	}
-	key := e.key(boardID, bk.latest)
-	if bk.latest == 0 || bk.rotate || key == nil || bk.classical[bk.latest] {
-		return "", errNeedsDesktop
+	if !e.c.roster.allows(id.idHex, boardID) {
+		return "", errors.New(noKeyNotice + "the server's signed member list doesn't (yet) say who may read this channel — " +
+			"an approver has to approve it (Server info → Member list, on the desktop)")
 	}
-	p := textPlain{U: e.c.Username(), T: text, A: files}
-	signPlain(&p, boardID, bk.latest, id)
-	return sealPlain(key, boardID, bk.latest, p)
+	l := e.lockFor(boardID)
+	l.Lock()
+	defer l.Unlock()
+	for attempt := 0; ; attempt++ {
+		bk, err := e.fetch(boardID) // fresh: whether someone just lost access matters
+		if err != nil {
+			return "", fmt.Errorf("%s%w", noKeyNotice, err)
+		}
+		if bk.latest == 0 || bk.rotate || e.key(boardID, bk.latest) == nil || bk.classical[bk.latest] || e.c.roster.needsNewKey(boardID) {
+			// No key yet, someone lost access, the newest key hasn't been
+			// shared with this account, or it only reached it in an
+			// X25519-only box: start a new generation (as the desktop).
+			err := e.newGeneration(boardID, bk)
+			if isConflict(err) && attempt < 2 {
+				continue // someone else just made it: use theirs
+			}
+			if err != nil {
+				return "", fmt.Errorf("%s%w", noKeyNotice, err)
+			}
+		}
+		e.mu.Lock()
+		gen := e.boards[boardID].latest
+		key := e.boards[boardID].keys[gen]
+		e.mu.Unlock()
+		p := textPlain{U: e.c.Username(), T: text, A: files, RH: e.c.roster.head()}
+		signPlain(&p, boardID, gen, id)
+		return sealPlain(key, boardID, gen, p)
+	}
+}
+
+func isConflict(err error) bool {
+	var h *httpError
+	return errors.As(err, &h) && h.code == 409
+}
+
+// newGeneration makes the channel's next key and seals it for everyone the
+// signed member list lets read the channel (this account included) — the
+// desktop's newGeneration.
+func (e *e2eState) newGeneration(boardID string, bk *boardKeys) error {
+	id := e.identity()
+	if id == nil {
+		return errors.New("not signed in")
+	}
+	gen := bk.latest + 1
+	key := make([]byte, chacha20poly1305.KeySize)
+	if _, err := io.ReadFull(rand.Reader, key); err != nil {
+		return err
+	}
+	boxes := []map[string]string{}
+	haveSelf := false
+	for _, m := range bk.members {
+		if !e.c.roster.allows(m.PublicKey, boardID) {
+			continue // the signed member list doesn't let them read it
+		}
+		enc, ek, ok := memberPQKey(m)
+		if !ok {
+			continue // no quantum-safe key from them yet: runPending, once they have
+		}
+		box, err := sealBox(id, m.PublicKey, enc, ek, boardID, gen, key)
+		if err != nil {
+			continue
+		}
+		haveSelf = haveSelf || strings.EqualFold(m.PublicKey, id.idHex)
+		boxes = append(boxes, map[string]string{"recipient": strings.ToLower(m.PublicKey), "box": box})
+	}
+	if !haveSelf {
+		box, err := sealBox(id, id.idHex, id.encPub, id.pqDK.EncapsulationKey(), boardID, gen, key)
+		if err != nil {
+			return err
+		}
+		boxes = append(boxes, map[string]string{"recipient": id.idHex, "box": box})
+	}
+	if err := e.c.call("POST", "/api/boards/"+url.PathEscape(boardID)+"/keys", map[string]interface{}{
+		"generation": gen, "boxes": boxes,
+	}, nil); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	if cur := e.boards[boardID]; cur != nil {
+		cur.keys[gen] = key
+		delete(cur.classical, gen)
+		cur.latest, cur.rotate = gen, false
+	}
+	e.mu.Unlock()
+	e.c.roster.madeNewKey(boardID)
+	log.Printf("e2ee: new key (generation %d) for %s, for %d member(s)", gen, boardID, len(boxes))
+	return nil
+}
+
+type pendingResp struct {
+	Pending []struct {
+		BoardID    string `json:"board_id"`
+		Generation int    `json:"generation"`
+		Recipient  member `json:"recipient"`
+	} `json:"pending"`
+}
+
+// runPending seals keys this phone holds for members who can see a channel
+// but don't have them yet — newcomers, or people who've just updated — so
+// they can read its history (the desktop's runPending).
+func (e *e2eState) runPending() {
+	id := e.identity()
+	if id == nil || e.c.roster.whyNoKeys() != "" {
+		return
+	}
+	var r pendingResp
+	if err := e.c.call("GET", "/api/e2ee/pending", nil, &r); err != nil {
+		return
+	}
+	fetched := map[string]bool{}
+	var boxes []map[string]interface{}
+	for _, p := range r.Pending {
+		if !e.c.roster.allows(p.Recipient.PublicKey, p.BoardID) {
+			continue
+		}
+		enc, ek, ok := memberPQKey(p.Recipient)
+		if !ok {
+			continue
+		}
+		key := e.key(p.BoardID, p.Generation)
+		if key == nil && !fetched[p.BoardID] {
+			fetched[p.BoardID] = true
+			e.fetch(p.BoardID)
+			key = e.key(p.BoardID, p.Generation)
+		}
+		if key == nil {
+			continue
+		}
+		box, err := sealBox(id, p.Recipient.PublicKey, enc, ek, p.BoardID, p.Generation, key)
+		if err != nil {
+			continue
+		}
+		boxes = append(boxes, map[string]interface{}{
+			"board_id": p.BoardID, "generation": p.Generation,
+			"recipient": strings.ToLower(p.Recipient.PublicKey), "box": box,
+		})
+	}
+	if len(boxes) == 0 {
+		return
+	}
+	if err := e.c.call("POST", "/api/e2ee/boxes", map[string]interface{}{"boxes": boxes}, nil); err != nil {
+		log.Printf("e2ee: sharing keys: %v", err)
+		return
+	}
+	log.Printf("e2ee: shared %d channel key(s) with members who needed them", len(boxes))
 }
 
 // ── Identity pins (trust on first use, per server) ────────────────────────

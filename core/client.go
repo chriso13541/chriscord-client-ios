@@ -50,6 +50,7 @@ import (
 //	server_updated {}                   name/theme/banner changed: reload ServerInfo()
 //	emojis / stickers {}                the server's custom ones changed: reload them
 //	cloud_approval {"email","expires_in"} or {}  (during CloudSignIn)
+//	plugin        a plugin's answer, notice or update (plugins.go)
 //	disconnected  {}
 type EventHandler interface {
 	OnEvent(kind string, payload string)
@@ -90,6 +91,7 @@ type Client struct {
 	voiceDeafened atomic.Bool
 	callKeys      *callCrypto
 	roster        *rosterClient
+	lanes         *laneClient // plugins (plugins.go)
 }
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
@@ -108,7 +110,11 @@ func NewClient(dataDir string) *Client {
 	c.e2 = newE2E(c)
 	c.callKeys = newCallCrypto(c)
 	c.roster = newRosterClient(c)
-	c.roster.onChange = c.callKeys.rosterChanged
+	c.lanes = newLaneClient(c)
+	c.roster.onChange = func() {
+		c.callKeys.rosterChanged() // who may hear this phone's calls
+		c.e2.changed()             // who gets channel keys: share with newcomers
+	}
 	return c
 }
 
@@ -473,6 +479,7 @@ func (c *Client) connect(domain, serverKey, invite string) error {
 	c.presenceReset()
 	go c.e2.ensurePublished()
 	go c.reader(conn)
+	go c.lanes.begin(domain)
 	go c.sendProfileInfo()
 	return nil
 }
@@ -726,10 +733,15 @@ func (c *Client) reader(conn *websocket.Conn) {
 			}
 			if json.Unmarshal(raw, &head) == nil && head.Type == "voice_e2ee" {
 				c.callKeys.handleMessage(raw)
+			} else if head.Type != "" {
+				c.pluginEvent(head.Type, raw)
 			}
 			continue
 		}
 		if c.handleVoice(m.Type, &m, raw) {
+			continue
+		}
+		if c.pluginEvent(m.Type, raw) {
 			continue
 		}
 		switch m.Type {
@@ -755,6 +767,7 @@ func (c *Client) reader(conn *websocket.Conn) {
 			c.presenceGone(m.Username, m.Conn)
 		case "e2ee_changed":
 			c.e2.changed()
+			go c.lanes.keysChanged() // a plugin that just started may have published its key
 		case "roles_updated":
 			c.e2.changed()
 			c.emit("roles", struct{}{})

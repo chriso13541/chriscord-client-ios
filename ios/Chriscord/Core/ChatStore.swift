@@ -67,6 +67,11 @@ final class ChatStore {
 
     /// A short message shown as a banner (errors, "denied", …).
     var notice: String?
+    /// The server's plugins (Plugins.swift), for commands in the message box.
+    var plugins: [ServerPlugin] = []
+    /// What a plugin answered you (the box above the message box).
+    var pluginReply: PluginReply?
+    @ObservationIgnored private var pluginReplyHide: Task<Void, Never>?
 
     /// While a chriscord.app sign-in waits for its emailed confirmation.
     var cloudApproval: CloudApproval?
@@ -535,6 +540,83 @@ final class ChatStore {
         return [String].decode(json)
     }
 
+    // MARK: - Plugins
+
+    func loadPlugins() async {
+        let core = self.core
+        guard let json = try? await background({ try goCall { core.c.plugins($0) } }),
+              let list = PluginListResponse.decode(json) else { return }
+        plugins = list.plugins
+    }
+
+    /// Sends a plugin command typed in the message box, and posts it in the
+    /// channel too (as the desktop does: everyone there sees what was
+    /// asked; only the answer is just for you). nil if it went, else what's
+    /// wrong.
+    func sendPluginCommand(_ r: ParsedPluginCommand, typed: String) async -> String? {
+        guard let plugin = r.plugin, r.nsDone else { return "Which plugin? Pick one above" }
+        guard let cmd = r.cmd else {
+            return r.cmdText.isEmpty ? "Which \(plugin.title) command? Pick one above"
+                : "\(plugin.title) has no command called \(r.cmdText)"
+        }
+        if let bad = r.bad.first { return bad }
+        if !r.missing.isEmpty { return "/\(r.ns) \(cmd.name) needs \(r.missing.joined(separator: " and "))" }
+        guard let board = currentBoard else { return "Open a channel first" }
+        let core = self.core
+        let pid = plugin.id, name = cmd.name, args = r.argsJSON, boardID = board.id
+        do {
+            try await background { try core.c.pluginCommand(pid, command: name, argsJSON: args, boardID: boardID) }
+        } catch {
+            return error.localizedDescription
+        }
+        showPluginReply(PluginReply(plugin: plugin.id, name: plugin.title, asked: r.summary, text: nil, pending: true, error: false))
+        // Posted in the channel too. If that fails the command still went.
+        let text = typedToTokens(typed)
+        do {
+            try await background { try core.c.sendMessage(boardID, text: text, replyTo: "", uploadIDsJSON: "[]") }
+        } catch {
+            notice = "Couldn’t post the command in the channel: \(error.localizedDescription)"
+        }
+        return nil
+    }
+
+    private func pluginEvent(_ ev: PluginEvent) {
+        switch ev.type {
+        case "plugins_updated":
+            Task { await loadPlugins() }
+        case "plugin_reply", "plugin_notice":
+            // Answers about another channel wait for it.
+            if let b = ev.boardID, !b.isEmpty, b != currentBoard?.id { return }
+            guard let pid = ev.plugin else { return }
+            let text = ev.content ?? ev.text ?? ""
+            guard !text.isEmpty else { return }
+            let name = plugins.first { $0.id == pid }?.title ?? pid
+            var reply = PluginReply(plugin: pid, name: name, asked: nil, text: text, pending: false, error: ev.error ?? false)
+            if let cur = pluginReply, cur.plugin == pid, cur.pending { reply.asked = cur.asked }
+            showPluginReply(reply)
+        default:
+            break
+        }
+    }
+
+    private func showPluginReply(_ r: PluginReply) {
+        pluginReply = r
+        pluginReplyHide?.cancel()
+        // An answer goes by itself after a while (an error stays till closed).
+        guard !r.error else { return }
+        let wait: UInt64 = r.pending ? 30 : 20
+        pluginReplyHide = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+            guard !Task.isCancelled, self?.pluginReply == r else { return }
+            self?.pluginReply = nil
+        }
+    }
+
+    func closePluginReply() {
+        pluginReplyHide?.cancel()
+        pluginReply = nil
+    }
+
     // MARK: - Custom emoji
 
     func loadEmojis() async {
@@ -676,6 +758,7 @@ final class ChatStore {
         Task { await loadServerLook() }
         Task { await loadRoles() }
         Task { await loadEmojis() }
+        Task { await loadPlugins() }
         try await loadRooms()
     }
 
@@ -698,6 +781,7 @@ final class ChatStore {
         Task { await loadServerLook() }
         Task { await loadRoles() }
         Task { await loadEmojis() }
+        Task { await loadPlugins() }
         try await loadRooms()
     }
 
@@ -817,6 +901,8 @@ final class ChatStore {
         myPermissions = Perm.defaults
         customEmojis = [:]
         stickers = [:]
+        plugins = []
+        pluginReply = nil
         actionTarget = nil
         members = MembersInfo()
         hoistRoles = [:]
@@ -1113,6 +1199,7 @@ final class ChatStore {
                     try await background { try core.c.connect(domain, serverKey: "") }
                     if let b = self.currentBoard { try? core.c.subscribe(b.id) }
                     self.call.serverReconnected() // back into the call, if you were in one
+                    Task { await self.loadPlugins() }
                     try? await self.loadRooms()
                     return
                 } catch {
@@ -1221,6 +1308,9 @@ final class ChatStore {
             Task { await loadRoles() }
         case "server_updated":
             Task { await loadServerLook() }
+        case "plugin":
+            guard let ev = PluginEvent.decode(payload) else { return }
+            pluginEvent(ev)
         case "emojis", "stickers":
             Task { await loadEmojis() }
         case "cloud_approval":

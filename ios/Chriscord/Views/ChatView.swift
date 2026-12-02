@@ -25,6 +25,8 @@ struct ChatView: View {
     @State private var searching = false
     /// Search opened from the channel's sheet: with in:#this-channel set.
     @State private var searchInChannel = false
+    /// What's wrong with the plugin command you tried to send.
+    @State private var commandError: String?
 
     var body: some View {
         // The composer sits in the list's bottom inset rather than under it
@@ -261,8 +263,21 @@ struct ChatView: View {
 
     // MARK: Composer
 
+    /// The message box read as a plugin command ("/music play …"), if it is one.
+    private var command: ParsedPluginCommand? {
+        ParsedPluginCommand.parse(draft, plugins: store.plugins)
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let reply = store.pluginReply {
+                PluginReplyView(reply: reply)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let command {
+                PluginSuggestView(parsed: command, draft: $draft, error: commandError)
+                    .transition(.opacity)
+            }
             if !store.typingUsers.isEmpty {
                 Text(typingText)
                     .font(.caption)
@@ -316,7 +331,16 @@ struct ChatView: View {
                         .accessibilityLabel("Emoji")
                     }
                     .background(store.palette.bgMid, in: RoundedRectangle(cornerRadius: 20))
-                    .onChange(of: draft) { _, new in noteTyping(new) }
+                    .overlay {
+                        // A command: outlined, like the desktop's box.
+                        if command != nil {
+                            RoundedRectangle(cornerRadius: 20).strokeBorder(Color(hex: "#d16ad8").opacity(0.7), lineWidth: 1)
+                        }
+                    }
+                    .onChange(of: draft) { _, new in
+                        commandError = nil
+                        if command == nil { noteTyping(new) } // a command isn't chat (yet)
+                    }
                 // The desktop's send button: its paper plane, on the accent.
                 Button(action: send) {
                     Icon("send", size: 20)
@@ -332,6 +356,7 @@ struct ChatView: View {
             .padding(.horizontal, 12)
         }
         .padding(.vertical, 8)
+        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: store.pluginReply)
         .background(store.palette.bgDark.opacity(store.appearance.image == nil ? 1 : 0.85))
         .sheet(isPresented: $attaching) {
             AttachmentTray(onPickAssets: { store.attach(assets: $0) },
@@ -382,6 +407,20 @@ struct ChatView: View {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
+        // "/music play lofi": to the plugin (and posted in the channel too).
+        if let cmd = ParsedPluginCommand.parse(text, plugins: store.plugins) {
+            Task {
+                if let why = await store.sendPluginCommand(cmd, typed: text) {
+                    withAnimation(.easeOut(duration: 0.15)) { commandError = why }
+                } else {
+                    if !store.viewingLive { store.jumpToPresent() }
+                    draft = ""
+                    replyingTo = nil
+                    commandError = nil
+                }
+            }
+            return
+        }
         let reply = replyingTo?.id
         if !store.viewingLive { store.jumpToPresent() } // sending takes you back to the latest
         draft = ""

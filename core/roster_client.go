@@ -4,11 +4,14 @@ package chriscord
 // desktop) on the phone: fetched from the server, checked, and remembered
 // per server, the same way as the desktop's roster_app.go.
 //
-// For now the phone only reads it. Calls use it to decide who gets this
-// phone's call keys (voice_crypto.go): only someone the list lets read the
-// voice channel, exactly as on the desktop, so a server can't slip in a
-// listener of its own. Proposing, approving and joining with signed
-// invites stay on the desktop.
+// The phone reads it, and goes by it exactly as the desktop does when it
+// hands out keys: a channel's new key (e2ee.go's newGeneration) and keys
+// shared with newcomers (runPending) only go to who the list lets read the
+// channel, and call keys (voice_crypto.go) only to members it lets into the
+// voice channel — so a server can't slip in a reader or listener of its
+// own. Someone losing access on it marks the channels they could read as
+// needing a new key. Proposing, approving and joining with signed invites
+// stay on the desktop.
 //
 // The states, for a server:
 //
@@ -45,6 +48,9 @@ type rosterPin struct {
 	ID      string `json:"id"`
 	Applied int    `json:"applied"`
 	Head    string `json:"head,omitempty"`
+	// Channels someone lost access to since their newest key: the next
+	// message there starts a new key (as the desktop).
+	Rotate map[string]bool `json:"rotate,omitempty"`
 }
 
 type rosterClient struct {
@@ -261,9 +267,9 @@ func (rc *rosterClient) integrateLocked(fresh []RosterEntry, lastSeq int64) {
 			}
 		}
 		rc.r = r
-		rc.applyLocked(rc.entries[k:])
+		rc.applyLocked(rc.entries[k:], rc.pin != nil && rc.pin.ID == r.ID)
 	} else {
-		rc.applyLocked(fresh)
+		rc.applyLocked(fresh, true)
 	}
 	switch {
 	case rc.pin == nil || rc.pin.ID == "":
@@ -281,12 +287,107 @@ func (rc *rosterClient) integrateLocked(fresh []RosterEntry, lastSeq int64) {
 	rc.savePin(rc.scope, rc.pin)
 }
 
-func (rc *rosterClient) applyLocked(es []RosterEntry) {
+// applyLocked applies entries one by one; with notice, a removal marks the
+// channels it affects as needing a new key.
+func (rc *rosterClient) applyLocked(es []RosterEntry, notice bool) {
 	for _, e := range es {
+		var losing []string
+		if notice {
+			losing = rc.losingAccess(e)
+		}
 		if err := rc.r.Apply(e); err != nil {
 			rc.r.Rejected = append(rc.r.Rejected, RosterRejected{Index: rc.r.Applied + len(rc.r.Rejected), Why: err.Error()})
+			continue
+		}
+		if len(losing) > 0 && rc.pin != nil {
+			if rc.pin.Rotate == nil {
+				rc.pin.Rotate = map[string]bool{}
+			}
+			for _, b := range losing {
+				rc.pin.Rotate[b] = true
+			}
 		}
 	}
+}
+
+// losingAccess: the channels whose readers this entry would take someone
+// away from (worked out before it's applied).
+func (rc *rosterClient) losingAccess(e RosterEntry) []string {
+	r := rc.r
+	op, err := e.op()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	switch op.Op {
+	case opRemove:
+		for _, b := range append(r.Boards(), presenceKeyID) {
+			if b == presenceKeyID || r.CanRead(op.Key, b) {
+				out = append(out, b)
+			}
+		}
+	case opAccess:
+		all, _ := r.Access(op.Board)
+		if len(op.Remove) > 0 || (op.All != nil && !*op.All && all) {
+			out = append(out, op.Board)
+		}
+	}
+	return out
+}
+
+// allows: whether key may be given board's keys (presence's too) — only
+// ever by the signed member list (the desktop's rosterAllows).
+func (rc *rosterClient) allows(key, board string) bool {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if rc.state != rosterActive || rc.r == nil {
+		return false
+	}
+	key = strings.ToLower(key)
+	if board == presenceKeyID {
+		m, ok := rc.r.Members[key]
+		return ok && m.Kind != kindPlugin
+	}
+	return rc.r.CanRead(key, board)
+}
+
+// kindOf: what the list says key is ("" if it isn't on it), and its state.
+func (rc *rosterClient) kindOf(key string) (kind, state string) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if rc.state == rosterActive && rc.r != nil {
+		if m, ok := rc.r.Members[strings.ToLower(key)]; ok {
+			kind = m.Kind
+		}
+	}
+	return kind, rc.state
+}
+
+// needsNewKey: someone lost access to board since its newest key.
+func (rc *rosterClient) needsNewKey(board string) bool {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return rc.pin != nil && rc.pin.Rotate[board]
+}
+
+// madeNewKey: board has a new key now.
+func (rc *rosterClient) madeNewKey(board string) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if rc.pin != nil && rc.pin.Rotate[board] {
+		delete(rc.pin.Rotate, board)
+		rc.savePin(rc.scope, rc.pin)
+	}
+}
+
+// head: the list's head as messages carry it ("" without a list).
+func (rc *rosterClient) head() string {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if rc.state != rosterActive || rc.r == nil {
+		return ""
+	}
+	return headPrefix(rc.r.Head)
 }
 
 func headPrefix(h string) string {

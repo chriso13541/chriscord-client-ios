@@ -122,6 +122,29 @@ func memberEncKey(m member) ([32]byte, bool) {
 	return enc, true
 }
 
+// memberPQKey: a member's X25519 key and their ML-KEM-768 key, both checked
+// against their identity key. ok is false if they haven't published a
+// quantum-safe key (an app from before it): they get channel keys once they
+// have (never an X25519-only box, as on the desktop).
+func memberPQKey(m member) ([32]byte, *mlkem.EncapsulationKey768, bool) {
+	enc, ok := memberEncKey(m)
+	if !ok || m.PQKey == nil || m.PQSig == nil {
+		return enc, nil, false
+	}
+	id, err1 := hex.DecodeString(m.PublicKey)
+	ek, err2 := hex.DecodeString(*m.PQKey)
+	sig, err3 := hex.DecodeString(*m.PQSig)
+	if err1 != nil || err2 != nil || err3 != nil || len(id) != ed25519.PublicKeySize ||
+		len(ek) != mlkem.EncapsulationKeySize768 || !ed25519.Verify(id, encBundleMessage(enc[:], ek), sig) {
+		return enc, nil, false
+	}
+	k, err := mlkem.NewEncapsulationKey768(ek)
+	if err != nil {
+		return enc, nil, false
+	}
+	return enc, k, true
+}
+
 func boxContext(version, board string, gen int, senderID, recipientID string, senderEnc, recipientEnc [32]byte) []byte {
 	var info bytes.Buffer
 	fmt.Fprintf(&info, "chriscord-e2ee-%s/channel-key\x00%s\x00%d\x00%s\x00%s\x00", version, board, gen,

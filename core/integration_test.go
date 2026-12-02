@@ -17,9 +17,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"image"
 	pngenc "image/png"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -169,12 +169,14 @@ func TestIntegration(t *testing.T) {
 	phone.e2.ensurePublished()
 	alice.e2.ensurePublished()
 
-	// A brand-new channel (no key) or one needing rotation: the phone refuses.
-	if bk, _ := phone.e2.fetch(boardID); bk.latest == 0 {
-		if err := phone.Send(boardID, "should not go", ""); err != errNeedsDesktop {
-			t.Fatalf("expected errNeedsDesktop, got %v", err)
-		}
+	// Sending needs the server's signed member list (as on the desktop):
+	// alice owns the server and starts one with the two of them.
+	ownerKey := os.Getenv("CHRISCORD_TEST_OWNER_KEY")
+	if ownerKey == "" {
+		t.Skip("CHRISCORD_TEST_OWNER_KEY not set (sending needs a signed member list)")
 	}
+	makeOwner(t, server, ownerKey, alice)
+	startMemberList(t, alice, []*Client{alice, phone}, boardID)
 
 	desktopNewGeneration(t, alice, boardID)
 	if err := alice.Subscribe(boardID); err != nil {
