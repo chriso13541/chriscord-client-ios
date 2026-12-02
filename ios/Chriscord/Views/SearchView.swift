@@ -113,6 +113,13 @@ struct SearchView: View {
     @State private var authors: [SearchAuthor] = []
     @FocusState private var focused: Bool
 
+    /// inChannel: start with in:#this-channel as a chip (from the channel's
+    /// sheet), rather than just searching here.
+    init(board: Board, inChannel: Bool = false) {
+        self.board = board
+        _scope = State(initialValue: inChannel ? .channel(board) : .current)
+    }
+
     /// Who can be picked for from:: everyone who's ever written here
     /// (imported people too, newest writers first), then members who haven't.
     private var people: [String] {

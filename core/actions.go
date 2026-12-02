@@ -158,6 +158,17 @@ func (c *Client) BoardMembers(boardID string) (string, error) {
 // 25 either side) — for jumping to a search result, and for loading newer
 // messages while looking at older ones (pass the newest one you have).
 // JSON [message], oldest first.
+// PinnedMessages is a channel's pinned messages, most recently pinned
+// first, decrypted: a JSON array like history's.
+func (c *Client) PinnedMessages(boardID string) (string, error) {
+	var msgs []wireMessage
+	if err := c.call("GET", "/api/boards/"+url.PathEscape(boardID)+"/pins", nil, &msgs); err != nil {
+		return "", err
+	}
+	b, _ := json.Marshal(c.e2.openAll(msgs))
+	return string(b), nil
+}
+
 func (c *Client) MessagesAround(boardID, messageID string) (string, error) {
 	var msgs []wireMessage
 	if err := c.call("GET", "/api/boards/"+url.PathEscape(boardID)+"/messages/around/"+url.PathEscape(messageID), nil, &msgs); err != nil {

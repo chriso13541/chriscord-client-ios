@@ -459,6 +459,10 @@ func TestIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	aliceEv.wait(t, "pin", func(p string) bool { return strings.Contains(p, m.ID) && strings.Contains(p, `"pinned":true`) })
+	// The channel's pinned messages list it, decrypted.
+	if pins, err := phone.PinnedMessages(boardID); err != nil || !strings.Contains(pins, m.ID) || !strings.Contains(pins, `"e2ee":"ok"`) {
+		t.Fatalf("pins: %.300s %v", pins, err)
+	}
 	if roles, err := phone.Roles(); err != nil || !strings.Contains(roles, "my_permissions") {
 		t.Fatalf("roles: %.200s %v", roles, err)
 	}

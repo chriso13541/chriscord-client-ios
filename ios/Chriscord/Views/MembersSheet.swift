@@ -1,17 +1,26 @@
 import SwiftUI
 
-/// The channel's members, like the desktop's member panel: online people
-/// grouped under their "shown separately" role (most senior first) or
-/// "Online", then everyone offline. Role colours, BOT tags, the owner's
-/// crown, status dots and what people are playing. Slides up from the
-/// bottom; swipe it down or tap ✕.
-struct MembersSheet: View {
+/// A channel's sheet (tap its name, like Discord's): the channel, round
+/// Search and Mute buttons, then tabs for its Members and its Pins.
+/// Members is like the desktop's member panel: online people grouped under
+/// their "shown separately" role (most senior first) or "Online", then
+/// everyone offline, with role colours, BOT tags, the owner's crown, status
+/// dots and what people are playing. Slides up from the bottom; swipe it
+/// down or tap ✕.
+struct ChannelSheet: View {
     let board: Board
+    /// Search, with in:#this-channel already filled in.
+    let onSearch: () -> Void
+    /// A pinned message tapped: go to it in the chat.
+    let onJump: (Message) -> Void
     @Environment(ChatStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var tab = 0
     @State private var allowed: [String]?   // a private channel's members
     @State private var loaded = false
     @State private var profile: ProfileTarget?
+    @State private var pins: [Message]?
+    @State private var pinsError: String?
 
     private var p: Palette { store.palette }
 
@@ -43,35 +52,11 @@ struct MembersSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: board.isPrivate ? "Members of #\(board.name)" : "Members",
-                        subtitle: "\(everyone.filter { store.isOnline($0) }.count) online · \(everyone.count) total") { dismiss() }
+            top
+            UnderlineTabs(selection: $tab, labels: ["Members", "Pins"])
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(sections.enumerated()), id: \.offset) { i, section in
-                        Text("\(section.0.uppercased()) — \(section.1.count)")
-                            .font(.footnote.weight(.bold))
-                            .tracking(0.6)
-                            .foregroundStyle(p.textMuted)
-                            .padding(.horizontal, 18)
-                            .padding(.top, i == 0 ? 6 : 22)
-                            .padding(.bottom, 6)
-                        if section.1.isEmpty {
-                            Text(section.0 == "Offline" ? "—" : "Nobody online")
-                                .font(.footnote)
-                                .foregroundStyle(p.textMuted)
-                                .padding(.horizontal, 18)
-                        }
-                        ForEach(section.1, id: \.self) { user in
-                            Button { profile = ProfileTarget(id: user) } label: { MemberRow(user: user) }
-                                .buttonStyle(RowPressStyle(highlight: p.bgLight))
-                                .transition(.opacity)
-                        }
-                    }
-                }
-                .padding(.bottom, 20)
-                .animation(.easeInOut(duration: 0.2), value: store.members.online)
+                if tab == 0 { membersList } else { pinsList }
             }
-            .overlay { if !loaded { Spinner(size: 26) } }
         }
         .background(p.bgDark)
         .presentationDetents([.medium, .large])
@@ -83,6 +68,227 @@ struct MembersSheet: View {
             allowed = await store.channelMembers(board)
             loaded = true
         }
+        .task(id: "\(board.id)|\(store.pinsVersion)|\(tab)") {
+            if tab == 1 { await loadPins() }
+        }
+    }
+
+    // MARK: Top
+
+    /// The channel's name, then Search and Mute.
+    private var top: some View {
+        let muted = store.mentionsMuted
+        return VStack(spacing: 16) {
+            HStack(spacing: 4) {
+                Icon(board.isPrivate ? "lock" : "tag", size: 26).foregroundStyle(p.textMuted)
+                Text(board.name)
+                    .font(.title2.weight(.heavy))
+                    .foregroundStyle(p.textStrong)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 56) // clear of the ✕
+            HStack(spacing: 28) {
+                RoundAction(icon: "search", label: "Search", action: onSearch)
+                RoundAction(icon: muted ? "notifications_off" : "notifications",
+                            label: muted ? "Unmute" : "Mute",
+                            tint: muted ? Color.ccRed : nil) { store.toggleMentionMute() }
+                    .accessibilityHint("Mention alerts on this server")
+            }
+        }
+        .padding(.top, 24)
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .topTrailing) {
+            CircleButton(icon: "close", label: "Close", size: 32) { dismiss() }
+                .padding(.top, 14)
+                .padding(.trailing, 14)
+        }
+    }
+
+    // MARK: Members
+
+    private var membersList: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if !loaded {
+                Spinner(size: 26).frame(maxWidth: .infinity).padding(.top, 30)
+            }
+            ForEach(Array(sections.enumerated()), id: \.offset) { i, section in
+                Text("\(section.0) — \(section.1.count)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(p.textMuted)
+                    .padding(.horizontal, 18)
+                    .padding(.top, i == 0 ? 14 : 22)
+                    .padding(.bottom, 6)
+                if section.1.isEmpty {
+                    Text(section.0 == "Offline" ? "—" : "Nobody online")
+                        .font(.footnote)
+                        .foregroundStyle(p.textMuted)
+                        .padding(.horizontal, 18)
+                } else {
+                    // Discord's: each group in one rounded card.
+                    VStack(spacing: 0) {
+                        ForEach(section.1, id: \.self) { user in
+                            Button { profile = ProfileTarget(id: user) } label: { MemberRow(user: user) }
+                                .buttonStyle(RowPressStyle(highlight: p.bgLight))
+                                .transition(.opacity)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .background(p.bgMid, in: RoundedRectangle(cornerRadius: 14))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 12)
+                }
+            }
+        }
+        .padding(.bottom, 20)
+        .animation(.easeInOut(duration: 0.2), value: store.members.online)
+    }
+
+    // MARK: Pins
+
+    private func loadPins() async {
+        do {
+            let list = try await store.pinnedMessages(board)
+            withAnimation(.easeOut(duration: 0.2)) { pins = list }
+            pinsError = nil
+        } catch {
+            pinsError = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder private var pinsList: some View {
+        if let pinsError, pins == nil {
+            ErrorBox(pinsError).padding(16)
+        } else if let pins {
+            if pins.isEmpty {
+                EmptyState(icon: "keep", title: "No pinned messages yet",
+                           text: "Long-press a message and pick Pin Message to keep it here.")
+            } else {
+                LazyVStack(spacing: 10) {
+                    ForEach(pins) { m in
+                        Button { onJump(m) } label: { PinCard(message: m) }
+                            .buttonStyle(ChromePressStyle())
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 14)
+            }
+        } else {
+            Spinner(size: 26).frame(maxWidth: .infinity).padding(.top, 30)
+        }
+    }
+}
+
+/// A round button with its name under it (Discord's channel sheet).
+private struct RoundAction: View {
+    let icon: String
+    let label: String
+    var tint: Color? = nil
+    let action: () -> Void
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let p = store.palette
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Icon(icon, size: 26)
+                    .foregroundStyle(tint ?? p.text)
+                    .frame(width: 58, height: 58)
+                    .background(p.bgMid, in: Circle())
+                    .overlay(Circle().strokeBorder(p.border, lineWidth: 1))
+                Text(label)
+                    .font(.footnote)
+                    .foregroundStyle(p.textMuted)
+            }
+        }
+        .buttonStyle(ChromePressStyle())
+    }
+}
+
+/// Tabs as words with an accent bar under the chosen one (Discord's).
+private struct UnderlineTabs: View {
+    @Binding var selection: Int
+    let labels: [String]
+    @Environment(ChatStore.self) private var store
+    @Namespace private var ns
+
+    var body: some View {
+        let p = store.palette
+        VStack(spacing: 0) {
+            HStack(spacing: 22) {
+                ForEach(labels.indices, id: \.self) { i in
+                    let on = i == selection
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { selection = i }
+                    } label: {
+                        VStack(spacing: 8) {
+                            Text(labels[i])
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(on ? p.accent : p.textMuted)
+                            ZStack {
+                                Capsule().fill(.clear).frame(height: 3)
+                                if on {
+                                    Capsule().fill(p.accent).frame(height: 3)
+                                        .matchedGeometryEffect(id: "bar", in: ns)
+                                }
+                            }
+                        }
+                        .fixedSize()
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 18)
+            Rectangle().fill(p.border).frame(height: 1)
+        }
+    }
+}
+
+/// A pinned message: who, when, and what it said (tap to go to it).
+private struct PinCard: View {
+    let message: Message
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let p = store.palette
+        let m = message
+        HStack(alignment: .top, spacing: 10) {
+            AvatarView(username: m.username, size: 34)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(store.displayName(m.username))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(store.nameColors[m.username] ?? p.textStrong)
+                        .lineLimit(1)
+                    Text(m.date.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+                }
+                let text = ContentPart.plain(m.content)
+                if !text.isEmpty {
+                    Text(text)
+                        .font(.subheadline)
+                        .foregroundStyle(p.text)
+                        .lineLimit(6)
+                        .multilineTextAlignment(.leading)
+                }
+                ForEach(m.attachments, id: \.self) { a in
+                    IconLabel(a.name, icon: a.isImage ? "image" : a.isVideo ? "movie" : "attach_file", size: 15, spacing: 5)
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(p.border, lineWidth: 1))
     }
 }
 

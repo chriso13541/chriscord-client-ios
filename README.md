@@ -101,7 +101,11 @@ Works:
   - **Auto-join** works like the desktop's bolt: one server per account, saved on this iPhone. Hold a server's icon (or tap its name above the channels) for its options: auto-join, your own theme there, or removing it from the list. A bolt on its icon shows which one it is.
   - **Leave** (top left of the channel list) disconnects you, so you go offline there, like the desktop's ✕. You hold it for 2 seconds while a red ring fills, so you can't leave by accident.
 - The chat's own header has the menu button, the channel name and search, instead of iOS's glass bar.
-- Tap the channel name for its members, like the desktop's member panel. It slides up from the bottom and swipes away.
+- Tap the channel name for the channel's sheet (laid out like Discord's). It slides up from the bottom and swipes away.
+  - **Search** opens search with `in:#channel` already filled in. The magnifier in the chat header still opens a plain search.
+  - **Mute** silences mention alerts on this server (the desktop's bell, remembered per server).
+  - **Members** works like the desktop's member panel, each group in a card. **Pins** lists the channel's pinned messages, newest pins first; tap one to go to it in the chat.
+- Mention alerts: when someone @mentions you or replies to you in a channel you're not looking at (while the app's open), the phone buzzes and says who and where, and the channel gets a red @ count in the drawer until you open it. The count shows even while alerts are muted. There are no push notifications yet, so nothing arrives while the app is closed.
   - Online people are grouped under their "shown separately" role, with offline people below.
   - It shows role colours, BOT tags, the owner's crown, status dots, and people's custom status or else what they're playing.
 - Statuses are read the desktop's way. Each device's status (online / away / invisible, its game, its custom status) is sealed with the server's "@presence" key, so only members can read it. The phone opens them and merges each person's devices, so away shows as away and invisible people stay hidden. The phone doesn't send a status of its own yet, so it shows as online to others while connected.

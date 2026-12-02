@@ -136,6 +136,13 @@ final class ChatStore {
     var profileRequest: String?
     /// Set to open the reactions on a message: who reacted with what.
     var reactionsRequest: ReactionsTarget?
+    /// Bumped when a message is pinned or unpinned (the Pins tab reloads).
+    var pinsVersion = 0
+    /// @mentions of you in channels you weren't looking at: board id →
+    /// how many (the desktop's red @ count). Cleared when you open it.
+    var mentionCounts: [String: Int] = [:]
+    /// Mention alerts silenced on the connected server (the desktop's bell).
+    var mentionsMuted = false
 
     let core: Core
     private let bridge = EventBridge()
@@ -431,6 +438,52 @@ final class ChatStore {
         }
     }
 
+    // MARK: - Pins and mentions
+
+    /// A channel's pinned messages, most recently pinned first.
+    func pinnedMessages(_ board: Board) async throws -> [Message] {
+        let core = self.core, id = board.id
+        let json = try await background { try goCall { core.c.pinnedMessages(id, error: $0) } }
+        return [Message].decode(json) ?? []
+    }
+
+    /// The desktop's pingsMe: someone else @mentioned you, or replied to you.
+    private func pingsMe(_ m: Message) -> Bool {
+        guard !username.isEmpty, m.username != username else { return false }
+        if let r = m.reply, r.username == username, !r.deleted { return true }
+        guard m.content.contains("@") else { return false }
+        let pattern = "(^|[^\\w@])@" + NSRegularExpression.escapedPattern(for: username) + "(?![\\w])"
+        return m.content.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Counts it on the channel; and unless they're muted here, a buzz and
+    /// a notice saying where.
+    private func noteMention(_ m: Message) {
+        mentionCounts[m.boardID, default: 0] += 1
+        guard !mentionsMuted else { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        let channel = rooms.flatMap(\.boards).first { $0.id == m.boardID }?.name ?? "another channel"
+        let replied = m.reply?.username == username && !(m.content.localizedCaseInsensitiveContains("@" + username))
+        notice = "\(displayName(m.username)) \(replied ? "replied to you" : "mentioned you") in #\(channel)"
+    }
+
+    private func mentionMuteKey() -> String { "mentionsMuted:" + (connectedDomain ?? "").lowercased() }
+
+    private func loadMentionMute() {
+        mentionsMuted = UserDefaults.standard.bool(forKey: mentionMuteKey())
+    }
+
+    /// The desktop's bell: mention alerts off (or back on) for this server.
+    func toggleMentionMute() {
+        mentionsMuted.toggle()
+        if mentionsMuted {
+            UserDefaults.standard.set(true, forKey: mentionMuteKey())
+        } else {
+            UserDefaults.standard.removeObject(forKey: mentionMuteKey())
+        }
+        notice = mentionsMuted ? "Mention alerts muted on this server" : "Mention alerts back on for this server"
+    }
+
     /// Everyone who's written here (imported people too), for search's from:.
     func searchAuthors() async -> [SearchAuthor] {
         struct Resp: Decodable { var authors: [SearchAuthor] }
@@ -583,6 +636,7 @@ final class ChatStore {
         connectedDomain = core.c.domain()
         username = core.c.username()
         rememberServer()
+        loadMentionMute()
         reloadServers()
         refreshLook()
         Task { await loadServerLook() }
@@ -604,6 +658,7 @@ final class ChatStore {
         connectedDomain = core.c.domain()
         username = core.c.username()
         rememberServer()
+        loadMentionMute()
         reloadServers()
         refreshLook()
         Task { await loadServerLook() }
@@ -668,6 +723,7 @@ final class ChatStore {
     /// Shows a channel in the chat, and remembers it as this server's last.
     func select(_ board: Board) {
         activeBoard = board
+        mentionCounts[board.id] = nil
         if let d = connectedDomain {
             UserDefaults.standard.set(board.id, forKey: placeKey("lastChannel:" + d.lowercased()))
         }
@@ -730,6 +786,7 @@ final class ChatStore {
         rooms = []
         currentBoard = nil
         activeBoard = nil
+        mentionCounts = [:]
         messages = []
         historyLoaded = false
         reachedTop = false
@@ -1043,7 +1100,10 @@ final class ChatStore {
             reachedTop = h.messages.count < 50
             if scrollAfterHistory { scrollAfterHistory = false; scrollToLatest += 1 }
         case "message":
-            guard let m = Message.decode(payload), m.boardID == currentBoard?.id else { return }
+            guard let m = Message.decode(payload) else { return }
+            // You, mentioned (or replied to) somewhere you aren't looking.
+            if m.boardID != activeBoard?.id, pingsMe(m) { noteMention(m) }
+            guard m.boardID == currentBoard?.id else { return }
             // Looking at older messages: a new one isn't next to them, so
             // it waits for "Jump to present" (unless it's one of ours being edited in place).
             if !viewingLive && !messages.contains(where: { $0.id == m.id }) { return }
@@ -1108,6 +1168,7 @@ final class ChatStore {
                   let sent = r["sent"] as? Double, let total = r["total"] as? Double, total > 0 else { return }
             update(id) { if $0.state == .uploading { $0.progress = min(1, sent / total) } }
         case "pin":
+            pinsVersion += 1
             guard let d = payload.data(using: .utf8),
                   let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
                   let id = r["id"] as? String, let i = messages.firstIndex(where: { $0.id == id }) else { return }

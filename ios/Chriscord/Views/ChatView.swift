@@ -21,6 +21,8 @@ struct ChatView: View {
     @State private var pickingEmoji = false
     @State private var showingMembers = false
     @State private var searching = false
+    /// Search opened from the channel's sheet: with in:#this-channel set.
+    @State private var searchInChannel = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,8 +33,21 @@ struct ChatView: View {
         // Chriscord's own header instead of iOS's glass bar.
         .safeAreaInset(edge: .top, spacing: 0) { header }
         .toolbar(.hidden, for: .navigationBar)
-        .sheet(isPresented: $showingMembers) { MembersSheet(board: board) }
-        .fullScreenCover(isPresented: $searching) { SearchView(board: board) }
+        .sheet(isPresented: $showingMembers) {
+            ChannelSheet(board: board,
+                         onSearch: {
+                             showingMembers = false
+                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { // once the sheet's down
+                                 searchInChannel = true
+                                 searching = true
+                             }
+                         },
+                         onJump: { m in
+                             showingMembers = false
+                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { store.jump(to: m.id, board: board) }
+                         })
+        }
+        .fullScreenCover(isPresented: $searching) { SearchView(board: board, inChannel: searchInChannel) }
         .overlay {
             if let target = store.actionTarget {
                 MessageActionsOverlay(
@@ -95,7 +110,10 @@ struct ChatView: View {
             .buttonStyle(ChromePressStyle())
             .accessibilityLabel("#\(board.name), show members")
             Spacer(minLength: 0)
-            CircleButton(icon: "search", label: "Search") { searching = true }
+            CircleButton(icon: "search", label: "Search") {
+                searchInChannel = false
+                searching = true
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

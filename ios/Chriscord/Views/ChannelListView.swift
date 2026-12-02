@@ -150,9 +150,20 @@ private struct RoomSection: View {
                         .padding(.horizontal, 8)
                     } else {
                         let active = store.activeBoard?.id == board.id
+                        let mentions = store.mentionCounts[board.id] ?? 0
                         Button { onPick(board) } label: {
                             ChannelRow(icon: board.isPrivate ? "lock" : "tag", name: board.name,
-                                       active: active, muted: false) { EmptyView() }
+                                       active: active, muted: false) {
+                                if mentions > 0 {
+                                    // The desktop's red @ count.
+                                    Text("@\(mentions)")
+                                        .font(.caption.weight(.heavy).monospacedDigit())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 7).padding(.vertical, 2)
+                                        .background(Color.ccRed, in: Capsule())
+                                        .transition(.scale.combined(with: .opacity))
+                                }
+                            }
                         }
                         .buttonStyle(ChannelPressStyle())
                         .padding(.horizontal, 8)
