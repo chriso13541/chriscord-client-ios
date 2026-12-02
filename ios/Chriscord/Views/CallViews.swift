@@ -20,6 +20,7 @@ struct VoiceChannelRow: View {
         let here = call.boardID == board.id
         let people = call.occupants(board.id)
         let dropped = (call.reconnecting[board.id] ?? []).filter { !people.contains($0) }
+        let elsewhere = call.isOnOtherDevice(board.id)
         let p = store.palette
         VStack(alignment: .leading, spacing: 0) {
             Button { call.open(board) } label: {
@@ -36,6 +37,14 @@ struct VoiceChannelRow: View {
                             .foregroundStyle(Color.ccGreen)
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Color.ccGreen.opacity(0.15), in: Capsule())
+                    } else if elsewhere {
+                        // You're in this call on your desktop (say): tapping
+                        // moves it to this iPhone.
+                        IconLabel("OTHER DEVICE", icon: "devices", size: 12, spacing: 3)
+                            .font(.system(size: 10, weight: .heavy))
+                            .foregroundStyle(p.textMuted)
+                            .padding(.leading, 5).padding(.trailing, 6).padding(.vertical, 2)
+                            .background(p.bgLight, in: Capsule())
                     }
                 }
                 .padding(.horizontal, 10)
@@ -44,7 +53,9 @@ struct VoiceChannelRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(ChromePressStyle())
-            .accessibilityLabel(here ? "\(board.name), open the call" : "Join \(board.name)")
+            .accessibilityLabel(here ? "\(board.name), open the call"
+                                : elsewhere ? "\(board.name), you're in it on another device. Move the call here"
+                                : "Join \(board.name)")
 
             if !people.isEmpty || !dropped.isEmpty {
                 // The people: tapping one opens the call too; holding one
@@ -79,6 +90,9 @@ private struct VoiceOccupantRow: View {
         let p = store.palette
         let talking = call.boardID == boardID && call.speaking.contains(user)
         let st = call.status(user)
+        // You, in this call on another device: greyed, with the desktop's
+        // devices icon.
+        let otherDevice = user == call.me && call.boardID != boardID
         HStack(spacing: 8) {
             AvatarView(username: user, size: 26)
                 .padding(2)
@@ -89,10 +103,15 @@ private struct VoiceOccupantRow: View {
                 .foregroundStyle(talking ? p.textStrong : p.textMuted)
                 .lineLimit(1)
             Spacer(minLength: 4)
+            if otherDevice {
+                Icon("devices", size: 16)
+                    .foregroundStyle(p.textMuted)
+                    .accessibilityLabel("On your other device")
+            }
             MuteBadges(user: user, status: st, size: 16)
         }
         .frame(height: 34)
-        .opacity(dropped ? 0.45 : 1)
+        .opacity(dropped || otherDevice ? 0.45 : 1)
         .accessibilityElement(children: .combine)
     }
 }

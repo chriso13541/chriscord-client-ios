@@ -18,7 +18,9 @@ import os
 ///   than kept as delay (the desktop's trimVoiceQueue).
 ///
 /// Thread-safe: `receive` runs on Go's goroutines, the mixer on the audio
-/// thread, the microphone on the engine's tap thread, the rest on main.
+/// thread, the microphone on the engine's tap thread. Starting, stopping
+/// and rebuilding run on `queue`, never the main thread: activating the
+/// audio session can take a moment (iOS warns it can freeze the UI there).
 final class VoiceEngine: @unchecked Sendable {
     static let sampleRate = 48_000.0
     static let frame = 960 // 20 ms
@@ -30,6 +32,11 @@ final class VoiceEngine: @unchecked Sendable {
     var onSpeaking: ((Bool) -> Void)?
     /// The engine stopped and couldn't restart by itself (main thread).
     var onFailure: ((String) -> Void)?
+
+    /// Where the engine and the audio session are started, stopped and
+    /// rebuilt, one thing at a time. Everything from `engine` to
+    /// `observers` below is only touched on it.
+    private let queue = DispatchQueue(label: "chriscord.voice.engine", qos: .userInitiated)
 
     private let engine = AVAudioEngine()
     private var source: AVAudioSourceNode?
@@ -95,14 +102,28 @@ final class VoiceEngine: @unchecked Sendable {
 
     // MARK: - Starting and stopping
 
-    func start() throws {
+    /// Starts the call's sound (off the main thread).
+    func start() async throws {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            queue.async {
+                do {
+                    try self.startOnQueue()
+                    done.resume()
+                } catch {
+                    done.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func startOnQueue() throws {
         guard !running else { return }
         stopToken += 1
         let session = AVAudioSession.sharedInstance()
         // .voiceChat is what turns on the phone's call processing; speaker
         // by default (like Discord), Bluetooth headsets allowed.
         try session.setCategory(.playAndRecord, mode: .voiceChat,
-                                options: [.allowBluetooth, .defaultToSpeaker])
+                                options: [.allowBluetoothHFP, .defaultToSpeaker])
         try? session.setPreferredSampleRate(Self.sampleRate)
         try? session.setPreferredIOBufferDuration(0.01)
         try session.setActive(true)
@@ -115,6 +136,10 @@ final class VoiceEngine: @unchecked Sendable {
 
     /// Stops after `after` seconds (time for the leave sound to play).
     func stop(after: TimeInterval = 0) {
+        queue.async { self.stopOnQueue(after: after) }
+    }
+
+    private func stopOnQueue(after: TimeInterval) {
         guard running else { return }
         running = false
         for o in observers { NotificationCenter.default.removeObserver(o) }
@@ -129,7 +154,7 @@ final class VoiceEngine: @unchecked Sendable {
             lock.locked { remotes = [:] }
         }
         if after > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: finish)
+            queue.asyncAfter(deadline: .now() + after, execute: finish)
         } else {
             finish()
         }
@@ -195,25 +220,28 @@ final class VoiceEngine: @unchecked Sendable {
             try build()
         } catch {
             built = false
-            onFailure?("The call's sound stopped: \(error.localizedDescription)")
+            let text = "The call's sound stopped: \(error.localizedDescription)"
+            DispatchQueue.main.async { self.onFailure?(text) }
         }
     }
 
     private func watch() {
         let nc = NotificationCenter.default
-        observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            // iOS stops the engine when the hardware changes under it; a
-            // change it carried on through needs nothing.
-            guard let self, !self.engine.isRunning else { return }
-            self.rebuild()
+        observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async {
+                // iOS stops the engine when the hardware changes under it; a
+                // change it carried on through needs nothing.
+                if !self.engine.isRunning { self.rebuild() }
+            }
         })
-        observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+        observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-            self?.rebuild() // a phone call (say) took the microphone; it's back
+            self?.queue.async { self?.rebuild() } // a phone call (say) took the microphone; it's back
         })
-        observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.rebuild()
+        observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.queue.async { self?.rebuild() }
         })
     }
 
@@ -222,9 +250,11 @@ final class VoiceEngine: @unchecked Sendable {
     /// One of the desktop's sound pack (join, leave, mute, unmute, deafen,
     /// undeafen), mixed into the call.
     func play(_ name: String) {
-        guard running, let buf = sfx[name], engine.isRunning, sfxPlayer.engine != nil else { return }
-        if !sfxPlayer.isPlaying { sfxPlayer.play() }
-        sfxPlayer.scheduleBuffer(buf, at: nil, options: [])
+        queue.async { [self] in
+            guard running, let buf = sfx[name], engine.isRunning, sfxPlayer.engine != nil else { return }
+            if !sfxPlayer.isPlaying { sfxPlayer.play() }
+            sfxPlayer.scheduleBuffer(buf, at: nil, options: [])
+        }
     }
 
     // MARK: - Everyone else

@@ -248,6 +248,12 @@ final class CallStore {
         return list.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
+    /// You're in this voice channel, but on another device (the server
+    /// lists you there, and this iPhone isn't in it).
+    func isOnOtherDevice(_ boardID: String) -> Bool {
+        !me.isEmpty && self.boardID != boardID && (channels[boardID] ?? []).contains(me)
+    }
+
     func status(_ user: String) -> PeerMute {
         if user == me, inCall { return PeerMute(muted: muted || deafened, deafened: deafened) }
         return muteStates[user] ?? PeerMute(muted: false, deafened: false)
@@ -318,18 +324,13 @@ final class CallStore {
     }
 
     private func start(_ board: Board) {
+        // In a call on another device: joining here moves it (the server
+        // hangs that one up), as on the desktop.
+        let moving = !inCall && channels.keys.contains { isOnOtherDevice($0) }
         if inCall { leave() }
         if AVAudioApplication.shared.recordPermission != .granted, !muted { setMuted(true, sound: false) }
-        do {
-            try engine.start()
-        } catch {
-            chat?.notice = "Couldn’t start the call’s sound: \(error.localizedDescription)"
-            return
-        }
         engine.muted = muted || deafened
         engine.deafened = deafened
-        core.c.setVoiceMuted(muted || deafened)
-        core.c.setVoiceDeafened(deafened)
         boardID = board.id
         boardName = board.name
         connection = "connecting"
@@ -338,12 +339,29 @@ final class CallStore {
         encryption = CallEncryption()
         joinedAt = Date()
         withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) { presented = true }
-        engine.play("join")
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let core = self.core, id = board.id, others = othersJSON(board.id)
+        let m = muted || deafened, d = deafened
         Task {
+            // The sound first (off the main thread: activating the audio
+            // session can take a moment), then the call itself.
             do {
-                try await background { try core.c.joinVoice(id, others: others) }
+                try await engine.start()
+            } catch {
+                guard self.boardID == id else { return }
+                self.chat?.notice = "Couldn’t start the call’s sound: \(error.localizedDescription)"
+                self.endLocal(sound: false)
+                return
+            }
+            guard self.boardID == id else { return } // left (or switched) meanwhile
+            engine.play("join")
+            if moving { self.chat?.notice = "Moved your call to this iPhone" }
+            do {
+                try await background {
+                    core.c.setVoiceMuted(m)
+                    core.c.setVoiceDeafened(d)
+                    try core.c.joinVoice(id, others: others)
+                }
             } catch {
                 guard self.boardID == id else { return }
                 self.chat?.notice = "Couldn’t join \(board.name): \(error.localizedDescription)"
