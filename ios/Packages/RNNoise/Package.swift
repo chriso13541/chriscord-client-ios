@@ -7,7 +7,8 @@ import PackageDescription
 
 let package = Package(
     name: "RNNoise",
-    platforms: [.iOS(.v18)],
+    // (.v18 only exists from tools version 6.0; the app itself sets 18.)
+    platforms: [.iOS(.v15)],
     products: [
         .library(name: "RNNoise", targets: ["RNNoise"]),
     ],
