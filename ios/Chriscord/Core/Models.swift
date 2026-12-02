@@ -285,6 +285,13 @@ struct RoleTag: Hashable {
     var color: Color?
 }
 
+/// Opens the reactions on a message (a sheet item), at one of them.
+struct ReactionsTarget: Identifiable, Hashable {
+    let messageID: String
+    let emoji: String
+    var id: String { messageID }
+}
+
 /// Opens someone's profile card (a sheet item).
 struct ProfileTarget: Identifiable, Hashable {
     let id: String

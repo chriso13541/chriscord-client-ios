@@ -83,7 +83,7 @@ Works:
   - Quick reactions: your recent ones, including server emoji, plus a full picker.
   - The desktop's right-click actions: reply, copy text or link, pin, edit, delete, and open/copy/save for media. Delete asks you to tap twice.
   - Drag down or tap outside to close.
-- Tap a reaction to add or remove yours.
+- Tap a reaction to see who reacted: each reaction with its count across the top, and the people for the one you pick. Your row says "Tap to remove". If you haven't used that reaction you can add it, and tapping anyone else opens their profile.
 - Search (the magnifying glass at the top of a channel), like the desktop:
   - The server narrows things down by what it can see (channel, sender, attachments). The phone decrypts and matches the words itself, so your search never leaves the phone.
   - Words match whole and ignore case and accents, and `"quoted phrases"` match as a unit.

@@ -47,6 +47,10 @@ struct ChatView: View {
         // "See Profile" from the long-press menu, or tapping someone's picture.
         .sheet(item: Binding(get: { store.profileRequest.map(ProfileTarget.init) },
                              set: { store.profileRequest = $0?.id })) { ProfileSheet(username: $0.id) }
+        // Tapping a reaction: who reacted with what.
+        .sheet(item: Binding(get: { store.reactionsRequest }, set: { store.reactionsRequest = $0 })) {
+            ReactionsSheet(messageID: $0.messageID, start: $0.emoji)
+        }
         .sheet(item: $sharing) { ActivityView(items: [$0.url]) }
         .sheet(isPresented: $pickingEmoji) {
             EmojiPicker(onPick: { e in

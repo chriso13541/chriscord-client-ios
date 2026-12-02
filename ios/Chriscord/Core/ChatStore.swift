@@ -134,6 +134,8 @@ final class ChatStore {
     var userRoles: [String: [RoleTag]] = [:]
     /// Set to a username to open their profile card over the chat.
     var profileRequest: String?
+    /// Set to open the reactions on a message: who reacted with what.
+    var reactionsRequest: ReactionsTarget?
 
     let core: Core
     private let bridge = EventBridge()

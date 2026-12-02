@@ -59,8 +59,9 @@ struct MessageRow: View {
                         FileChip(attachment: att) { await open(att) }
                     }
                     if let reactions = message.reactions, !reactions.isEmpty {
+                        // Tap one: who reacted, and taking yours back.
                         ReactionsRow(reactions: reactions, me: store.username) { emoji in
-                            Task { await store.toggleReaction(message, emoji) }
+                            store.reactionsRequest = ReactionsTarget(messageID: message.id, emoji: emoji)
                         }
                     }
                 }
@@ -296,11 +297,11 @@ private struct ReplySpine: Shape {
     }
 }
 
-/// Reactions under a message; tap one to add or take back yours.
+/// Reactions under a message; tap one to see who reacted (and take yours back).
 private struct ReactionsRow: View {
     let reactions: [Reaction]
     let me: String
-    let toggle: (String) -> Void
+    let open: (String) -> Void
     @Environment(ChatStore.self) private var store
 
     var body: some View {
@@ -308,7 +309,7 @@ private struct ReactionsRow: View {
             HStack(spacing: 6) {
                 ForEach(reactions, id: \.emoji) { r in
                     let mine = r.users?.contains(me) ?? false
-                    Button { toggle(r.emoji) } label: {
+                    Button { open(r.emoji) } label: {
                         HStack(spacing: 4) {
                             ReactionGlyph(emoji: r.emoji, size: 18)
                             Text("\(r.count)")
@@ -321,11 +322,166 @@ private struct ReactionsRow: View {
                             .overlay(Capsule().strokeBorder(mine ? store.palette.accent : .clear, lineWidth: 1))
                     }
                     .buttonStyle(EmojiPressStyle())
-                    .disabled(!store.can(Perm.react))
+                    .accessibilityLabel("\(r.count) reacted")
+                    .accessibilityHint("Shows who reacted")
                     .transition(.scale(scale: 0.4).combined(with: .opacity))
                 }
             }
         }
+    }
+}
+
+/// Who reacted to a message with what (tap a reaction under it): each
+/// reaction across the top with its count, and the people for the one
+/// picked. Your own row says "Tap to remove"; tap it to take yours back.
+/// If you haven't used that one, you can add it. Tap someone else to see
+/// their profile. Follows the message live as reactions come and go.
+struct ReactionsSheet: View {
+    let messageID: String
+    @Environment(ChatStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: String
+    @State private var profile: ProfileTarget?
+
+    init(messageID: String, start: String) {
+        self.messageID = messageID
+        _selected = State(initialValue: start)
+    }
+
+    private var message: Message? { store.messages.first { $0.id == messageID } }
+    private var reactions: [Reaction] { message?.reactions ?? [] }
+    private var current: Reaction? { reactions.first { $0.emoji == selected } ?? reactions.first }
+
+    var body: some View {
+        let p = store.palette
+        VStack(spacing: 0) {
+            SheetHeader(title: "Reactions") { dismiss() }
+            tabs
+            Rectangle().fill(p.border).frame(height: 1)
+            ScrollView {
+                if let r = current { people(r) }
+            }
+        }
+        .background(p.bgDark)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(p.bgDark)
+        .presentationCornerRadius(24)
+        // The last reaction taken away (or the message deleted): nothing to show.
+        .onChange(of: reactions.map(\.emoji)) { _, emojis in
+            if emojis.isEmpty { dismiss() }
+        }
+        .sheet(item: $profile) { ProfileSheet(username: $0.id) }
+    }
+
+    /// Each reaction and its count; the picked one lit up.
+    private var tabs: some View {
+        let p = store.palette
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(reactions, id: \.emoji) { r in
+                    let on = r.emoji == current?.emoji
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.easeOut(duration: 0.15)) { selected = r.emoji }
+                    } label: {
+                        HStack(spacing: 6) {
+                            ReactionGlyph(emoji: r.emoji, size: 22)
+                            Text("\(r.count)")
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .contentTransition(.numericText())
+                        }
+                        .foregroundStyle(on ? p.textStrong : p.textMuted)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(on ? p.accent.opacity(0.25) : p.bgMid, in: Capsule())
+                        .overlay(Capsule().strokeBorder(on ? p.accent : p.border, lineWidth: 1))
+                    }
+                    .buttonStyle(EmojiPressStyle())
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+    }
+
+    /// Who reacted with r: you first, then everyone else.
+    private func people(_ r: Reaction) -> some View {
+        let p = store.palette
+        let me = store.username
+        let users = r.users ?? []
+        let mine = users.contains(me)
+        let ordered = (mine ? [me] : []) + users.filter { $0 != me }
+        let unnamed = max(0, r.count - users.count) // e.g. reactions brought over from Discord
+        return LazyVStack(spacing: 2) {
+            if !mine, store.can(Perm.react), let m = message {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task { await store.toggleReaction(m, r.emoji) }
+                } label: {
+                    HStack(spacing: 12) {
+                        Icon("add_reaction", size: 22)
+                            .foregroundStyle(p.accent)
+                            .frame(width: 38, height: 38)
+                            .background(p.accent.opacity(0.18), in: Circle())
+                        Text("Add yours").font(.body.weight(.semibold)).foregroundStyle(p.accent)
+                        ReactionGlyph(emoji: r.emoji, size: 20)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(RowPressStyle(highlight: p.bgLight))
+            }
+            ForEach(ordered, id: \.self) { user in
+                let isMe = user == me
+                Button {
+                    if isMe, let m = message {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Task { await store.toggleReaction(m, r.emoji) }
+                    } else {
+                        profile = ProfileTarget(id: user)
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        AvatarView(username: user, size: 38)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(store.displayName(user))
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(store.nameColors[user] ?? p.textStrong)
+                                .lineLimit(1)
+                            if isMe {
+                                Text("Tap to remove").font(.caption).foregroundStyle(p.textMuted)
+                            } else if store.displayName(user) != user {
+                                Text(user).font(.caption).foregroundStyle(p.textMuted).lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        ReactionGlyph(emoji: r.emoji, size: 20)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(RowPressStyle(highlight: p.bgLight))
+                .disabled(isMe && !store.can(Perm.react))
+                .accessibilityHint(isMe ? "Removes your reaction" : "Shows their profile")
+                .transition(.opacity)
+            }
+            if unnamed > 0 {
+                Text("+\(unnamed) more whose names the server didn’t send")
+                    .font(.footnote)
+                    .foregroundStyle(p.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .animation(.easeOut(duration: 0.2), value: ordered)
     }
 }
 
