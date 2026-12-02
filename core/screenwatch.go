@@ -97,11 +97,22 @@ func (s *voiceSession) readScreen(track *webrtc.TrackRemote, user string) {
 	packets := make(chan *rtp.Packet, 512)
 	go func() {
 		defer close(packets)
+		st := newArrivalStats("screen", user)
+		var have bool
+		var last uint16
 		for {
 			p, _, err := track.ReadRTP()
 			if err != nil {
 				return
 			}
+			lost := 0
+			if d := int16(p.SequenceNumber - last); have && d > 1 && d < 1000 {
+				lost = int(d) - 1
+			}
+			if d := int16(p.SequenceNumber - last); !have || d > 0 {
+				have, last = true, p.SequenceNumber
+			}
+			st.add(len(p.Payload), lost, false)
 			select {
 			case packets <- p:
 			case <-s.stopped:
@@ -205,6 +216,7 @@ func (s *voiceSession) readScreenAudio(track *webrtc.TrackRemote, user string) {
 	var have bool
 	var last uint16
 	var unwrap tsUnwrap
+	st := newArrivalStats("screen sound", user)
 	for {
 		select {
 		case <-s.stopped:
@@ -220,12 +232,14 @@ func (s *voiceSession) readScreenAudio(track *webrtc.TrackRemote, user string) {
 			d := int16(pkt.SequenceNumber - last)
 			switch {
 			case d <= 0 && d > -100:
+				st.add(len(pkt.Payload), 0, true)
 				continue
 			case d <= 0 || d > 100:
 			default:
 				lost = int(d) - 1
 			}
 		}
+		st.add(len(pkt.Payload), lost, false)
 		have, last = true, pkt.SequenceNumber
 		capMs := unwrap.ms(pkt.Timestamp, 48000)
 		payload, ok := s.c.callKeys.open(user, kindAudio, pkt.Payload)

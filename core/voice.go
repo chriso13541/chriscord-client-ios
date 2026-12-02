@@ -616,6 +616,7 @@ func (s *voiceSession) readVoice(track *webrtc.TrackRemote, user string) {
 	log.Printf("voice: hearing %s", user)
 	var have bool
 	var last uint16
+	st := newArrivalStats("voice", user)
 	for {
 		select {
 		case <-s.stopped:
@@ -626,17 +627,21 @@ func (s *voiceSession) readVoice(track *webrtc.TrackRemote, user string) {
 		if err != nil {
 			return
 		}
-		lost := 0
+		lost, late := 0, false
 		if have {
 			d := int16(pkt.SequenceNumber - last)
 			switch {
 			case d <= 0 && d > -100:
-				continue // late, or a duplicate
+				late = true // late, or a duplicate
 			case d <= 0 || d > 100:
 				// far off: they started a new stream (reconnected)
 			default:
 				lost = int(d) - 1
 			}
+		}
+		st.add(len(pkt.Payload), lost, late)
+		if late {
+			continue
 		}
 		have, last = true, pkt.SequenceNumber
 		payload, ok := s.c.callKeys.open(user, kindAudio, pkt.Payload)
@@ -649,6 +654,41 @@ func (s *voiceSession) readVoice(track *webrtc.TrackRemote, user string) {
 		if sink != nil {
 			sink.OnVoiceAudio(user, payload, lost)
 		}
+	}
+}
+
+// arrivalStats: how one person's packets are arriving, logged every 5 s —
+// to tell a network that's losing packets or delivering them unevenly (a
+// busy Wi-Fi with a stream coming in) from trouble on the phone itself.
+//
+//	voice: alice — 250 packets in 5 s, 0 lost, 0 late, longest gap 180 ms
+type arrivalStats struct {
+	kind, user            string
+	since, prev           time.Time
+	pkts, lost, late, sum int
+	gap                   time.Duration
+}
+
+func newArrivalStats(kind, user string) *arrivalStats {
+	return &arrivalStats{kind: kind, user: user, since: time.Now()}
+}
+
+func (a *arrivalStats) add(bytes, lost int, late bool) {
+	now := time.Now()
+	if !a.prev.IsZero() && now.Sub(a.prev) > a.gap {
+		a.gap = now.Sub(a.prev)
+	}
+	a.prev = now
+	a.pkts++
+	a.sum += bytes
+	a.lost += lost
+	if late {
+		a.late++
+	}
+	if d := now.Sub(a.since); d >= 5*time.Second {
+		log.Printf("%s: %s — %d packets in 5 s (%.1f Mbit/s), %d lost, %d late, longest gap %d ms",
+			a.kind, a.user, a.pkts, float64(a.sum)*8/d.Seconds()/1e6, a.lost, a.late, a.gap.Milliseconds())
+		*a = arrivalStats{kind: a.kind, user: a.user, since: now, prev: now}
 	}
 }
 

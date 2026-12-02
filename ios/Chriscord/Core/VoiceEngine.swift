@@ -307,6 +307,17 @@ final class VoiceEngine: @unchecked Sendable {
         lock.locked { remotes["screen:" + user]?.extra = extra }
     }
 
+    /// For the log: each voice's (and stream's) times it ran dry since last
+    /// asked, its cushion and what's queued.
+    func playbackStats() -> [(key: String, dry: Int, cushionMs: Int, queuedMs: Int)] {
+        lock.locked {
+            remotes.map { key, r in
+                defer { r.dry = 0 }
+                return (key, r.dry, r.marginMs + 40 + r.extra / 48, Int(r.queuedMs))
+            }.sorted { $0.key < $1.key }
+        }
+    }
+
     /// How much of a screen share's sound is waiting to play (ms): with the
     /// capture time of the newest packet, where its sound is playing now —
     /// the clock its picture follows.
@@ -483,6 +494,8 @@ final class RemoteVoice {
     /// for its picture.
     var extra = 0
     private var margin = 0          // the adaptive part of the cushion
+    var dry = 0                     // times it ran dry with packets still coming (for the log)
+    var marginMs: Int { margin / 48 }
     private var sinceDry = 0        // frames played since it last ran dry
     private var lastWrite = 0.0     // when the last packet arrived (s)
     private var ring: [Float]
@@ -567,6 +580,7 @@ final class RemoteVoice {
             // bigger cushion from now on.
             if CACurrentMediaTime() - lastWrite < 0.3 {
                 margin = min(Self.maxMargin, margin + Self.step)
+                dry += 1
             }
             sinceDry = 0
             priming = true // wait for a cushion again
@@ -615,7 +629,7 @@ extension RemoteVoice {
         head = (head + used) % Self.capacity
         count -= used
         frac = pos - Double(Int(pos))
-        if made < n { priming = true } // nothing arriving: wait for a cushion again
+        if made < n { priming = true; dry += 1 } // nothing arriving: wait for a cushion again
         return made > 0
     }
 

@@ -552,6 +552,7 @@ final class CallStore {
         joinedAt = Date()
         withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) { presented = true }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        logPlayback(board.id)
         let core = self.core, id = board.id, others = othersJSON(board.id)
         let m = muted || deafened, d = deafened
         Task {
@@ -578,6 +579,24 @@ final class CallStore {
                 guard self.boardID == id else { return }
                 self.chat?.notice = "Couldn’t join \(board.name): \(error.localizedDescription)"
                 self.endLocal(sound: false)
+            }
+        }
+    }
+
+    /// Every 5 s in a call, how playback's going, beside Go's arrival lines
+    /// ("voice: name — … packets, … lost, longest gap …"): a voice that
+    /// runs dry while its packets arrive fine is a problem on the phone; one
+    /// whose packets come late or get lost is the network.
+    private func logPlayback(_ board: String) {
+        let engine = self.engine
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, self.boardID == board else { return }
+                let line = engine.playbackStats()
+                    .map { "\($0.key): ran dry \($0.dry)×, cushion \($0.cushionMs) ms, queued \($0.queuedMs) ms" }
+                    .joined(separator: " | ")
+                if !line.isEmpty { print("audio: \(line)\(self.watching != nil ? " (watching a stream)" : "")") }
             }
         }
     }
