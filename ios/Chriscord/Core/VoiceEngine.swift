@@ -245,7 +245,7 @@ final class VoiceEngine: @unchecked Sendable {
         if lost > 0, lost <= 5 {
             for _ in 0..<lost {
                 let n = r.scratch.withUnsafeMutableBufferPointer {
-                    opus_decode_float(r.decoder, nil, 0, $0.baseAddress, Int32(Self.frame), 0)
+                    opus_decode_float(r.decoder, nil, 0, $0.baseAddress!, Int32(Self.frame), 0)
                 }
                 if n > 0 { push(r, count: Int(n)) }
             }
@@ -253,7 +253,7 @@ final class VoiceEngine: @unchecked Sendable {
         let n = opus.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int32 in
             guard let p = raw.bindMemory(to: UInt8.self).baseAddress else { return -1 }
             return r.scratch.withUnsafeMutableBufferPointer {
-                opus_decode_float(r.decoder, p, Int32(raw.count), $0.baseAddress, Int32(RemoteVoice.maxFrame), 0)
+                opus_decode_float(r.decoder, p, Int32(raw.count), $0.baseAddress!, Int32(RemoteVoice.maxFrame), 0)
             }
         }
         if n > 0 { push(r, count: Int(n)) }
@@ -325,7 +325,7 @@ final class VoiceEngine: @unchecked Sendable {
         }
         let n = pcm.withUnsafeBufferPointer { p in
             packet.withUnsafeMutableBufferPointer { o in
-                opus_encode(encoder, p.baseAddress, Int32(Self.frame), o.baseAddress, Int32(o.count))
+                opus_encode(encoder, p.baseAddress!, Int32(Self.frame), o.baseAddress!, Int32(o.count))
             }
         }
         if n > 0 { onFrame?(Data(packet[0..<Int(n)])) }
