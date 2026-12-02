@@ -1,0 +1,678 @@
+import SwiftUI
+import AVKit
+import AVFoundation
+
+// Calls, laid out like Discord's app: joining opens the call screen (the
+// people as tiles, the controls along the bottom); swiping it down shrinks
+// it to a little tile that floats over the app, showing whoever's talking,
+// which you can drag anywhere and tap to bring the call back.
+
+// MARK: - In the channel list
+
+/// A voice channel in the drawer, with the people in it underneath. Tap
+/// either to join (or, if you're in it, to open the call).
+struct VoiceChannelRow: View {
+    let board: Board
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let call = store.call
+        let here = call.boardID == board.id
+        let people = call.occupants(board.id)
+        let dropped = (call.reconnecting[board.id] ?? []).filter { !people.contains($0) }
+        let p = store.palette
+        VStack(alignment: .leading, spacing: 0) {
+            Button { call.open(board) } label: {
+                HStack(spacing: 8) {
+                    Icon("volume_up", size: 22).foregroundStyle(here ? Color.ccGreen : p.textMuted)
+                    Text(board.name)
+                        .font(.body.weight(here ? .semibold : .medium))
+                        .foregroundStyle(here ? p.textStrong : p.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    if here {
+                        Text(call.connection == "connected" ? "IN CALL" : "JOINING")
+                            .font(.system(size: 10, weight: .heavy))
+                            .foregroundStyle(Color.ccGreen)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.ccGreen.opacity(0.15), in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 44)
+                .background(here ? p.bgLight : .clear, in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(ChromePressStyle())
+            .accessibilityLabel(here ? "\(board.name), open the call" : "Join \(board.name)")
+
+            if !people.isEmpty || !dropped.isEmpty {
+                // The people: tapping them opens the call too.
+                Button { call.open(board) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(people + dropped, id: \.self) { user in
+                            VoiceOccupantRow(user: user, boardID: board.id, dropped: dropped.contains(user))
+                        }
+                    }
+                    .padding(.leading, 30)
+                    .padding(.bottom, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: people)
+    }
+}
+
+/// Someone in a voice channel: picture (ringed green while they talk, in
+/// your own call), name, and their mute / deafen.
+private struct VoiceOccupantRow: View {
+    let user: String
+    let boardID: String
+    let dropped: Bool
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let call = store.call
+        let p = store.palette
+        let talking = call.boardID == boardID && call.speaking.contains(user)
+        let st = call.status(user)
+        HStack(spacing: 8) {
+            AvatarView(username: user, size: 26)
+                .padding(2)
+                .overlay(Circle().strokeBorder(Color.ccGreen, lineWidth: talking ? 2 : 0))
+                .animation(.easeOut(duration: 0.15), value: talking)
+            Text(store.displayName(user))
+                .font(.subheadline.weight(talking ? .semibold : .regular))
+                .foregroundStyle(talking ? p.textStrong : p.textMuted)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            MuteBadges(user: user, status: st, size: 16)
+        }
+        .frame(height: 34)
+        .opacity(dropped ? 0.45 : 1)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Red mic / headset icons for someone muted or deafened (server-muted
+/// shows the same, dimmer).
+private struct MuteBadges: View {
+    let user: String
+    let status: PeerMute
+    var size: CGFloat = 16
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let call = store.call
+        HStack(spacing: 3) {
+            if call.serverMuted.contains(user) {
+                Icon("mic_off", size: size).foregroundStyle(Color.ccRed.opacity(0.6))
+            } else if status.muted || status.deafened {
+                Icon("mic_off", size: size).foregroundStyle(Color.ccRed)
+            }
+            if call.serverDeafened.contains(user) {
+                Icon("headset_off", size: size).foregroundStyle(Color.ccRed.opacity(0.6))
+            } else if status.deafened {
+                Icon("headset_off", size: size).foregroundStyle(Color.ccRed)
+            }
+        }
+    }
+}
+
+// MARK: - Over the whole app
+
+/// The call screen and the little tile, over everything; and the
+/// microphone questions.
+struct CallOverlay: View {
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let call = store.call
+        ZStack {
+            if call.inCall && !call.presented {
+                FloatingCallTile()
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+            if call.inCall && call.presented {
+                CallScreen()
+                    .transition(.move(edge: .bottom))
+                    .zIndex(1)
+            }
+        }
+        .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.presented)
+        .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.inCall)
+        .chriscordModal(
+            isPresented: Binding(get: { call.micExplain },
+                                 set: { call.micExplain = $0; if !$0 { call.micPromptClosed() } }),
+            title: "Use your microphone?",
+            message: "Chriscord needs your microphone so people in the call can hear you. Your voice is encrypted on this iPhone before it leaves, so only the people in the call can hear it. iOS will ask you next.",
+            actions: [ModalAction(label: "Continue") { call.askForMicrophone() }])
+        .chriscordModal(
+            isPresented: Binding(get: { call.micDenied },
+                                 set: { call.micDenied = $0; if !$0 { call.micPromptClosed() } }),
+            title: "Microphone is off for Chriscord",
+            message: "Turn on Microphone for Chriscord in Settings so people can hear you."
+                + (call.pendingJoin != nil ? " You can still join and listen." : ""),
+            actions: [ModalAction(label: "Open Settings") { call.openSettings() }]
+                + (call.pendingJoin != nil
+                   ? [ModalAction(label: "Join muted", kind: .ghost) { call.joinWithoutMicrophone() }] : []))
+    }
+}
+
+// MARK: - The call screen
+
+struct CallScreen: View {
+    @Environment(ChatStore.self) private var store
+    @State private var drag: CGFloat = 0
+    @State private var showingEncryption = false
+
+    var body: some View {
+        let call = store.call
+        let p = store.palette
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                header
+                statusLine
+                tiles(width: geo.size.width)
+                CallControls(onChat: minimize, onEncryption: { showingEncryption = true })
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(p.bgDarkest.ignoresSafeArea())
+            .clipShape(RoundedRectangle(cornerRadius: drag > 0 ? 36 : 0, style: .continuous))
+            .scaleEffect(1 - min(drag, 400) / 2400, anchor: .top)
+            .offset(y: drag)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 14)
+                    .onChanged { v in
+                        let dy = v.translation.height
+                        if dy > 0, abs(dy) > abs(v.translation.width) { drag = dy }
+                    }
+                    .onEnded { v in
+                        if drag > 140 || v.predictedEndTranslation.height > 420 {
+                            minimize()
+                        } else {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { drag = 0 }
+                        }
+                    }
+            )
+        }
+        .sheet(isPresented: $showingEncryption) { CallEncryptionSheet() }
+        .onChange(of: call.presented) { _, on in if on { drag = 0 } }
+    }
+
+    private func minimize() {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+            store.call.presented = false
+        }
+        drag = 0
+    }
+
+    private var header: some View {
+        let call = store.call
+        let p = store.palette
+        return HStack(spacing: 10) {
+            CircleButton(icon: "expand_more", label: "Shrink the call", size: 40, action: minimize)
+            Button { showingEncryption = true } label: {
+                HStack(spacing: 4) {
+                    Text(call.boardName)
+                        .font(.title3.weight(.heavy))
+                        .foregroundStyle(p.textStrong)
+                        .lineLimit(1)
+                    Icon("chevron_right", size: 20).foregroundStyle(p.textMuted)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(ChromePressStyle())
+            .accessibilityHint("Shows the call's encryption")
+            Spacer(minLength: 0)
+            AudioRouteButton()
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .overlay(alignment: .top) {
+            // A grab handle: it swipes down.
+            Capsule().fill(p.textMuted.opacity(0.5)).frame(width: 36, height: 5).offset(y: -2)
+        }
+    }
+
+    /// Connecting / reconnecting, or the lock — and a warning when nobody
+    /// can hear you.
+    @ViewBuilder private var statusLine: some View {
+        let call = store.call
+        let p = store.palette
+        let enc = call.encryption
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                switch call.connection {
+                case "connected":
+                    Icon("lock", size: 14).foregroundStyle(Color.ccGreen)
+                    Text(enc.active ? "End-to-end encrypted" : "Connected")
+                case "failed", "reconnecting", "disconnected":
+                    Spinner(size: 12, color: Color.ccYellow)
+                    Text("Reconnecting…")
+                default:
+                    Spinner(size: 12)
+                    Text("Connecting…")
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(p.textMuted)
+            if let why = enc.noKeys, !why.isEmpty, call.participants.count > 1 {
+                HStack(alignment: .top, spacing: 8) {
+                    Icon("warning", size: 16)
+                    Text("Others can’t hear you yet: \(why).")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.footnote)
+                .foregroundStyle(Color.ccYellow)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.ccYellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 16)
+            }
+        }
+        .padding(.bottom, 6)
+        .animation(.easeOut(duration: 0.2), value: call.connection)
+    }
+
+    /// Two to a row; an odd one out sits in the middle (as Discord).
+    private func tiles(width: CGFloat) -> some View {
+        let people = store.call.participants
+        let gap: CGFloat = 14
+        let alone = people.count == 1
+        let side = alone ? min(width - 64, 300) : (width - gap * 3) / 2
+        let rows = stride(from: 0, to: people.count, by: 2).map { Array(people[$0..<min($0 + 2, people.count)]) }
+        let grid = VStack(spacing: gap) {
+            ForEach(rows, id: \.self) { row in
+                HStack(spacing: gap) {
+                    ForEach(row, id: \.self) { user in
+                        ParticipantTile(user: user, side: side)
+                    }
+                }
+            }
+            if alone {
+                Text("Nobody else is here yet")
+                    .font(.subheadline)
+                    .foregroundStyle(store.palette.textMuted)
+                    .padding(.top, 6)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        return ViewThatFits(in: .vertical) {
+            VStack { Spacer(minLength: 0); grid; Spacer(minLength: 0) }
+            ScrollView { grid }
+        }
+        .frame(maxHeight: .infinity)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: people)
+    }
+}
+
+/// One person in the call: their picture on a card, their name, their mute
+/// and deafen, a green outline while they talk.
+private struct ParticipantTile: View {
+    let user: String
+    let side: CGFloat
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let call = store.call
+        let p = store.palette
+        let talking = call.speaking.contains(user)
+        let st = call.status(user)
+        let peer = call.encryption.peers.first { $0.user == user }
+        ZStack {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(AvatarView.color(for: user).opacity(0.28))
+                .background(p.bgMid, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            AvatarView(username: user, size: side * 0.48)
+                .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
+                .scaleEffect(talking ? 1.04 : 1)
+            VStack {
+                HStack {
+                    Spacer()
+                    if let peer, peer.status != "ok" {
+                        PeerKeyBadge(status: peer.status)
+                    }
+                }
+                Spacer()
+                HStack(spacing: 5) {
+                    Text(user == call.me ? "\(store.displayName(user)) (you)" : store.displayName(user))
+                        .lineLimit(1)
+                    MuteBadges(user: user, status: st, size: 15)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(.black.opacity(0.45), in: Capsule())
+            }
+            .padding(10)
+        }
+        .frame(width: side, height: side)
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(Color.ccGreen, lineWidth: talking ? 3.5 : 0)
+        )
+        .animation(.easeOut(duration: 0.15), value: talking)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(talking ? "talking" : (st.deafened ? "deafened" : (st.muted ? "muted" : "")))
+    }
+}
+
+/// A key problem with one person, on their tile.
+private struct PeerKeyBadge: View {
+    let status: String
+
+    var body: some View {
+        let (icon, color): (String, Color) = switch status {
+        case "changed": ("warning", .ccRed)
+        case "unsupported", "unapproved": ("lock_open", .ccYellow)
+        default: ("schedule", .white.opacity(0.8)) // keys on their way
+        }
+        Icon(icon, size: 16)
+            .foregroundStyle(color)
+            .padding(6)
+            .background(.black.opacity(0.45), in: Circle())
+    }
+}
+
+// MARK: - The controls
+
+struct CallControls: View {
+    var onChat: () -> Void
+    var onEncryption: () -> Void
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let call = store.call
+        let p = store.palette
+        VStack(spacing: 12) {
+            Capsule().fill(p.textMuted.opacity(0.4)).frame(width: 36, height: 4)
+            HStack {
+                ControlButton(icon: call.deafened ? "headset_off" : "headphones",
+                              label: call.deafened ? "Undeafen" : "Deafen",
+                              style: call.deafened ? .alert : .normal) { call.toggleDeafen() }
+                Spacer(minLength: 0)
+                ControlButton(icon: call.muted ? "mic_off" : "mic",
+                              label: call.muted ? "Unmute" : "Mute",
+                              style: call.muted ? .alert : .lit) { call.toggleMute() }
+                Spacer(minLength: 0)
+                ControlButton(icon: "chat_bubble", label: "Back to the chat", style: .normal, action: onChat)
+                Spacer(minLength: 0)
+                ControlButton(icon: call.encryption.active ? "verified_user" : "lock",
+                              label: "Encryption", style: .normal, action: onEncryption)
+                Spacer(minLength: 0)
+                ControlButton(icon: "call_end", label: "Leave the call", style: .hangUp) { call.leave() }
+            }
+        }
+        .padding(.top, 10)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+        .background(p.bgDark, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous).strokeBorder(p.border, lineWidth: 1))
+    }
+}
+
+private struct ControlButton: View {
+    enum Style { case normal, lit, alert, hangUp }
+    let icon: String
+    let label: String
+    let style: Style
+    let action: () -> Void
+    @Environment(ChatStore.self) private var store
+
+    var body: some View {
+        let p = store.palette
+        let (bg, fg): (Color, Color) = switch style {
+        case .normal: (p.bgLight, p.text)
+        case .lit: (.white, Color(hex: "#1a1d27"))
+        case .alert: (Color.ccRed.opacity(0.2), Color.ccRed)
+        case .hangUp: (Color.ccRed, .white)
+        }
+        Button(action: action) {
+            Icon(icon, size: 28)
+                .foregroundStyle(fg)
+                .frame(width: 60, height: 60)
+                .background(bg, in: Circle())
+        }
+        .buttonStyle(ChromePressStyle())
+        .accessibilityLabel(label)
+        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: style)
+    }
+}
+
+/// Where the call's sound goes (speaker, the phone at your ear, AirPods…):
+/// iOS's own route picker behind Chriscord's button.
+struct AudioRouteButton: View {
+    @Environment(ChatStore.self) private var store
+    @State private var route = AudioRouteButton.current()
+
+    var body: some View {
+        ZStack {
+            Icon(route.icon, size: 22)
+                .foregroundStyle(Color(hex: "#1a1d27"))
+                .frame(width: 40, height: 40)
+                .background(.white, in: Circle())
+            RoutePicker()
+                .frame(width: 40, height: 40)
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Sound: \(route.name)")
+        .accessibilityHint("Choose where the call plays")
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in
+            DispatchQueue.main.async { route = AudioRouteButton.current() }
+        }
+    }
+
+    static func current() -> (icon: String, name: String) {
+        guard let out = AVAudioSession.sharedInstance().currentRoute.outputs.first else { return ("volume_up", "Speaker") }
+        switch out.portType {
+        case .builtInSpeaker: return ("volume_up", "Speaker")
+        case .builtInReceiver: return ("volume_up", "iPhone")
+        default: return ("headphones", out.portName)
+        }
+    }
+
+    /// AVRoutePickerView with its own glyph hidden; taps go through to it.
+    private struct RoutePicker: UIViewRepresentable {
+        func makeUIView(context: Context) -> AVRoutePickerView {
+            let v = AVRoutePickerView()
+            v.tintColor = .clear
+            v.activeTintColor = .clear
+            v.prioritizesVideoDevices = false
+            return v
+        }
+        func updateUIView(_ v: AVRoutePickerView, context: Context) {}
+    }
+}
+
+// MARK: - The little tile
+
+/// The call, shrunk: whoever's talking (or you), outlined green while they
+/// talk. Drag it anywhere — it settles against the nearer side — and tap
+/// it to bring the call back.
+struct FloatingCallTile: View {
+    @Environment(ChatStore.self) private var store
+    @State private var dragging: CGSize = .zero
+    private let side: CGFloat = 104
+
+    var body: some View {
+        let call = store.call
+        let p = store.palette
+        let user = call.tileUser
+        let talking = call.speaking.contains(user)
+        GeometryReader { geo in
+            let home = defaultCenter(in: geo.size)
+            let center = call.tileCenter ?? home
+            ZStack {
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(AvatarView.color(for: user).opacity(0.3))
+                    .background(p.bgMid, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                AvatarView(username: user, size: side * 0.6)
+                    .id(user)
+                    .transition(.scale.combined(with: .opacity))
+                VStack {
+                    HStack {
+                        Spacer()
+                        if call.connection != "connected" {
+                            Spinner(size: 12).padding(6)
+                        }
+                    }
+                    Spacer()
+                    HStack {
+                        if call.muted || call.deafened {
+                            Icon(call.deafened ? "headset_off" : "mic_off", size: 14)
+                                .foregroundStyle(.white)
+                                .padding(5)
+                                .background(Color.ccRed, in: Circle())
+                        }
+                        Spacer()
+                    }
+                }
+                .padding(6)
+            }
+            .frame(width: side, height: side)
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(talking ? Color.ccGreen : p.border, lineWidth: talking ? 3 : 1)
+            )
+            .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
+            .scaleEffect(dragging == .zero ? 1 : 1.05)
+            .position(x: center.x + dragging.width, y: center.y + dragging.height)
+            .animation(.easeOut(duration: 0.15), value: talking)
+            .animation(.spring(response: 0.3, dampingFraction: 0.8), value: user)
+            .gesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { dragging = $0.translation }
+                    .onEnded { v in
+                        let flung = CGPoint(x: center.x + v.predictedEndTranslation.width,
+                                            y: center.y + v.predictedEndTranslation.height)
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                            call.tileCenter = settle(flung, in: geo.size)
+                            dragging = .zero
+                        }
+                    }
+            )
+            .onTapGesture {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) { call.presented = true }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Call in \(call.boardName)")
+            .accessibilityValue(talking ? "\(store.displayName(user)) is talking" : "")
+            .accessibilityHint("Opens the call")
+            .accessibilityAddTraits(.isButton)
+        }
+    }
+
+    private func defaultCenter(in size: CGSize) -> CGPoint {
+        CGPoint(x: size.width - side / 2 - 12, y: 150)
+    }
+
+    /// Against the nearer side, and kept on the screen.
+    private func settle(_ pt: CGPoint, in size: CGSize) -> CGPoint {
+        let x = pt.x < size.width / 2 ? side / 2 + 12 : size.width - side / 2 - 12
+        let y = min(max(pt.y, side / 2 + 8), size.height - side / 2 - 8)
+        return CGPoint(x: x, y: y)
+    }
+}
+
+// MARK: - Encryption
+
+/// The call's encryption: the call code to compare out loud, and how each
+/// person's keys are doing.
+struct CallEncryptionSheet: View {
+    @Environment(ChatStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let call = store.call
+        let enc = call.encryption
+        let p = store.palette
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: "Encryption", subtitle: call.boardName) { dismiss() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if !enc.active {
+                        EmptyState(icon: "lock", title: "Setting up encryption",
+                                   text: "The call's keys are being swapped. Nothing plays until they are.")
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            FieldLabel("Call code")
+                            Text(enc.code)
+                                .font(.system(size: 24, weight: .heavy, design: .monospaced))
+                                .foregroundStyle(p.textStrong)
+                                .minimumScaleFactor(0.6)
+                                .lineLimit(1)
+                                .textSelection(.enabled)
+                            FieldNote("Everyone in the call should see the same code. Read it out to each other: if it's different for someone, someone's being listened in on.")
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
+
+                        if let why = enc.noKeys, !why.isEmpty {
+                            ErrorBox("Nobody gets this iPhone's call key, so they can't hear you: \(why). You can still hear them.")
+                        }
+
+                        if !enc.peers.isEmpty {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(enc.peers, id: \.self) { peer in
+                                    HStack(spacing: 10) {
+                                        AvatarView(username: peer.user, size: 32)
+                                        Text(store.displayName(peer.user))
+                                            .foregroundStyle(p.text)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(Self.label(peer.status))
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Self.color(peer.status))
+                                            .multilineTextAlignment(.trailing)
+                                    }
+                                    .padding(.vertical, 8)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        FieldNote("Your voice is encrypted on this iPhone with a key only the people in the call get (and only those the server's signed member list allows). The server passes it on but can't hear it. The key changes whenever someone joins or leaves.")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
+            }
+        }
+        .background(p.bgDark)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(p.bgDark)
+        .presentationCornerRadius(24)
+    }
+
+    static func label(_ status: String) -> String {
+        switch status {
+        case "ok": return "Encrypted"
+        case "waiting": return "Swapping keys…"
+        case "unsupported": return "App can't encrypt — needs updating"
+        case "changed": return "Identity key changed!"
+        case "playonly": return "Bot — hears nothing"
+        case "unapproved": return "Not on the member list — can't hear you"
+        default: return status
+        }
+    }
+
+    static func color(_ status: String) -> Color {
+        switch status {
+        case "ok", "playonly": return .ccGreen
+        case "changed": return .ccRed
+        case "waiting": return .secondary
+        default: return .ccYellow
+        }
+    }
+}

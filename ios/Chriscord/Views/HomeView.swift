@@ -41,7 +41,7 @@ struct HomeView: View {
                     // laid out, which covered the whole drawer.)
                     .allowsHitTesting(shown < 0.02)
             }
-            .gesture(DrawerPan(isOpen: open, enabled: store.activeBoard != nil,
+            .gesture(DrawerPan(isOpen: open, enabled: store.activeBoard != nil && !store.call.presented,
                                onBegan: { hideKeyboard() },
                                onChanged: { drag = $0 },
                                onEnded: { moved, speed in
@@ -50,6 +50,8 @@ struct HomeView: View {
                                }))
         }
         .background(store.palette.bgDarkest.ignoresSafeArea())
+        // The call screen, or the little tile when it's shrunk (CallViews.swift).
+        .overlay { CallOverlay() }
         .task {
             // Where you were: once per sign-in.
             if store.activeBoard != nil { open = false; return }

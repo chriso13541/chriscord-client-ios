@@ -15,6 +15,12 @@ settings:
     # in Xcode under Signing & Capabilities after generating.
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
+packages:
+  # libopus for calls (the C library itself, built from source by SwiftPM;
+  # VoiceEngine.swift uses its C API through the "Copus" module).
+  Opus:
+    url: https://github.com/alta/swift-opus
+    revision: 6f3cb6bd3ffed1fe5f06d00a962d5c191a50daf8
 targets:
   Chriscord:
     type: application
@@ -26,6 +32,8 @@ targets:
       # so it's linked, not embedded.
       - framework: Frameworks/Chriscord.xcframework
         embed: false
+      - package: Opus
+        product: Copus
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.generative-systems.chriscord
@@ -56,6 +64,11 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        NSMicrophoneUsageDescription: Chriscord uses your microphone in voice calls so the people in the call can hear you. Your voice is encrypted on this iPhone before it's sent.
+        # A call keeps going with the app in the background (its sound keeps
+        # it running, like any calling app).
+        UIBackgroundModes:
+          - audio
         NSLocalNetworkUsageDescription: Chriscord connects to chat servers on your local network, like a home server.
         NSPhotoLibraryAddUsageDescription: Chriscord saves pictures and videos from chats to your photo library when you ask it to.
         NSPhotoLibraryUsageDescription: Chriscord shows your photos and videos so you can pick ones to send. You choose whether it sees only the photos you select or your whole library.

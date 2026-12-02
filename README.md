@@ -1,6 +1,6 @@
 # chriscord-ios
 
-The Chriscord iPhone app (testing phase). For now it covers: bringing your account over from the desktop, joining servers, browsing channels, and reading and sending end-to-end encrypted chat.
+The Chriscord iPhone app (testing phase). For now it covers: bringing your account over from the desktop, joining servers, browsing channels, reading and sending end-to-end encrypted chat, and end-to-end encrypted voice calls.
 
 ## How it's built
 
@@ -96,6 +96,18 @@ Works:
   - Typing understands `from:`, `has:` and `in:` with suggestions, like Discord's app. Tap **from:** and pick a person, for example, and it becomes a highlighted chip in the search box (✕ removes it).
   - The **from:** list is everyone who's ever written in a channel you can read, not just current members. That includes people whose history was imported from Discord, labelled "imported", with the most recent writers first.
 - Jumping to a message highlights it briefly. Sending a message (or a sticker) while you're looking at older history takes you back to the latest messages.
+- **Voice calls**, with the desktop and other phones:
+  - Tap a voice channel in the drawer (or the people listed under it) to join. The call screen opens, like Discord's: everyone as a tile, outlined green while they talk, with their mute and deafen shown. Along the bottom: deafen, mute, back to the chat, encryption, and hang up.
+  - Swipe the call screen down (or tap the chevron, or the chat button) and it shrinks to a little tile floating over the app. It shows whoever's talking, or you. Drag it anywhere and it settles against the nearer side. Tap it to bring the call back. Tapping the voice channel or its people also brings the call back.
+  - The first time, Chriscord explains why it wants the microphone, then iOS asks. If the microphone's turned off, it says so, with a button to Settings, and you can still join muted to listen.
+  - The people in each voice channel show under it in the drawer: their picture (ringed green while they talk, in your call), name, and red mute or deafen icons.
+  - The button at the top right of the call picks where the sound goes (speaker, the phone at your ear, AirPods…). It's the speaker by default, like Discord.
+  - Mute and deafen work like the desktop's: deafening also mutes, undeafening unmutes, and both stay as you left them for the next call. Muted means nothing is sent at all. The desktop's sounds play for join, leave, mute, unmute, deafen and undeafen.
+  - Your voice goes through iOS's call processing (echo cancelling, so the speaker doesn't come back through the microphone, plus noise suppression and level). The desktop's automatic input sensitivity decides when you're talking: below it, silence is sent, and your speaking ring follows it.
+  - Calls are encrypted end to end exactly as on the desktop, and the two hear each other: per-sender keys swapped over X25519 + ML-KEM-768, signed hellos, a new key whenever someone joins or leaves, and replay protection. The encryption sheet (the lock button, or the channel name) shows the call code to compare out loud, and each person's state: encrypted, swapping keys, needs updating, not on the member list, or **identity key changed**.
+  - The phone checks the server's **signed member list** itself (`roster.go`, now on the phone too), like the desktop, and only hands its call key to people the list lets into that channel. A server can't slip a listener in. If the server has no member list, or it doesn't check out, nobody gets the phone's key: you can hear the call, and the call screen says why nobody can hear you.
+  - The call keeps going with the app in the background or the screen locked. iOS shows the microphone in use.
+  - If the connection drops (the network changes, say), the call rebuilds itself. If the server connection drops, the app reconnects and rejoins.
 - The app is laid out like Discord's. The chat fills the screen; swipe right anywhere (or tap the menu button) to slide it aside and see the drawer: your servers down the left, and the channels of the server you're in. The drawer fills the whole screen; tap a channel (or swipe left) to go back to the chat.
   - When the app opens it joins your **auto-join** server if you've set one, otherwise the server you were in last time, and opens the channel you were last in there. If you left the server before closing the app, it opens on the drawer with nothing joined.
   - **Auto-join** works like the desktop's bolt: one server per account, saved on this iPhone. Hold a server's icon (or tap its name above the channels) for its options: auto-join, your own theme there, or removing it from the list. A bolt on its icon shows which one it is.
@@ -140,7 +152,9 @@ Deliberately **desktop-only for now**:
 - **Starting a channel's key.** In a brand-new channel, or right after someone loses access, the phone refuses to send. It tells you to send one message from the desktop first. Making a new key generation needs the signed member list (`roster.go`), which isn't ported yet. The phone never falls back to sending plaintext.
 - **Sharing keys with newcomers** (`runPending`). As long as someone's desktop app is open, the newcomer still gets them.
 - **The signed-invite roster step** (`#k=` invites). The phone joins the server; the roster part still needs the desktop.
-- Bot and plugin labels, voice/video, custom emoji images, link previews, presence, notifications.
+- In calls: cameras, screen shares and their sound (the phone receives them and drops them for now), per-person volume, push to talk, and the input-sensitivity setting.
+- Proposing or approving member-list changes, and joining with a signed invite. The phone only reads the list.
+- Bot and plugin labels, custom emoji images, link previews, presence, notifications.
 - Uploading phone-side changes (like a new picture) to your chriscord.app vault. The servers get the new picture; the vault doesn't yet.
 
 ## Look and feel
@@ -151,6 +165,16 @@ The app is meant to look like the desktop client, not like a stock iOS app:
 - **Controls** come from `Views/Kit.swift`, drawn after the desktop's CSS: the spinner, the green switch, primary/ghost/danger buttons, labelled inputs with an accent focus border, tabs, search boxes, empty states, and the modal (in place of iOS alerts and action sheets).
 - Every screen uses Chriscord's own headers and round buttons instead of iOS navigation bars and toolbars.
 - What's still iOS's own: the keyboard, the system photo picker and Files browser, the share sheet, and the "Select more photos" screen. Apps can't restyle those.
+
+## Calls
+
+The work is split the same way as chat:
+
+- **Go** (`core/voice.go`) runs the WebRTC connection with pion, the same library as the desktop, and the call's signalling: `join_voice`, then the offer, trickle ICE, and the server's renegotiations when people join. `core/voice_crypto.go` is the desktop's `e2ee.go` call encryption, and `core/voice_frame.go` its frame format. `core/roster_client.go` fetches and checks the signed member list.
+- **Swift** (`Core/VoiceEngine.swift`) does the sound. AVAudioEngine records the microphone with voice processing on. It's cut into 20 ms frames and encoded as Opus, and each packet goes to Go (`SendVoiceFrame`). Everyone else's decrypted Opus packets come back through `VoiceSink`. Each person gets a decoder and a small queue that waits for 60 ms before playing and skips a backlog after a network stall. A single source node mixes them all.
+- **libopus** comes from the `swift-opus` Swift package (its `Copus` C module). Xcode fetches and builds it the first time you open the project after `xcodegen`. The Go core stays pure Go, so gomobile doesn't need a C library for iOS.
+
+`Core/CallStore.swift` is the call's state for the UI: who's in which voice channel, the call you're in, mute and deafen, and the encryption. `Views/CallViews.swift` is the drawer's voice channels, the call screen, the floating tile and the encryption sheet.
 
 ## Video streaming
 
@@ -168,6 +192,8 @@ go test ./...                       # crypto + account-key import
 CHRISCORD_TEST_SERVER=http://127.0.0.1:7070 CHRISCORD_TEST_KEY=<join key> \
   go test -tags integration -run Integration -v ./...
 ```
+
+`voice_test.go` checks the call encryption against values made by the desktop's own code (sealed frames, the call code, a wrapped key and a signed hello), and runs two apps through a whole key exchange, including someone the member list doesn't allow, who never gets a key. `voice_loopback_test.go` runs the phone's whole call path against a pretend server on this computer: offer, answer and ICE both ways, its sealed voice reaching the server, the other side's voice reaching Swift opened, and a renegotiation adding a third person without disturbing anyone already there. `roster_test.go` is the desktop's own tests for the signed member list.
 
 The integration test needs a server with at least one text channel. It covers:
 - A "desktop" account and a "phone" account joining.

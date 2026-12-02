@@ -145,6 +145,8 @@ final class ChatStore {
     var mentionsMuted = false
 
     let core: Core
+    /// Calls: who's in the voice channels, and the one you're in.
+    let call: CallStore
     private let bridge = EventBridge()
     @ObservationIgnored private var wantConnected = false
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
@@ -155,8 +157,10 @@ final class ChatStore {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("chriscord", isDirectory: true)
         core = Core(c: ChriscordNewClient(dir.path)!)
+        call = CallStore(core: core)
         bridge.store = self
         core.c.setHandler(bridge)
+        call.chat = self
     }
 
     // MARK: - Account
@@ -771,6 +775,7 @@ final class ChatStore {
     }
 
     private func resetServerState() {
+        call.serverGone()
         AvatarCache.shared.clear()
         serverAppearance = nil
         serverBanner = nil
@@ -1052,8 +1057,10 @@ final class ChatStore {
 
     /// iOS freezes the app in the background, leaving a dead socket behind;
     /// close it cleanly now and reconnect when the app comes back.
+    /// In a call the app keeps running in the background (its sound keeps
+    /// it awake, like any calling app), so the connection stays up.
     func enteredBackground() {
-        if wantConnected { core.c.disconnect() }
+        if wantConnected && !call.inCall { core.c.disconnect() }
     }
 
     /// Called when the app comes back to the foreground: iOS kills sockets
@@ -1073,6 +1080,7 @@ final class ChatStore {
                 do {
                     try await background { try core.c.connect(domain, serverKey: "") }
                     if let b = self.currentBoard { try? core.c.subscribe(b.id) }
+                    self.call.serverReconnected() // back into the call, if you were in one
                     try? await self.loadRooms()
                     return
                 } catch {
@@ -1086,6 +1094,7 @@ final class ChatStore {
     // MARK: - Events from Go
 
     func handle(kind: String, payload: String) {
+        if call.handle(kind: kind, payload: payload) { return }
         switch kind {
         case "history":
             guard let h = HistoryEvent.decode(payload), h.boardID == currentBoard?.id else { return }
@@ -1193,8 +1202,10 @@ final class ChatStore {
             connectedDomain = nil
             UserDefaults.standard.removeObject(forKey: placeKey("lastServer"))
         case "disconnected":
+            if call.inCall { call.connection = "reconnecting" }
+            // In a call, also from the background (the call keeps the app awake).
             if wantConnected, let domain = connectedDomain,
-               UIApplication.shared.applicationState == .active {
+               UIApplication.shared.applicationState == .active || call.inCall {
                 reconnect(domain: domain)
             }
         default:

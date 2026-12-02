@@ -1,0 +1,461 @@
+import Foundation
+import SwiftUI
+import Observation
+import AVFoundation
+import UIKit
+import Chriscord
+
+/// Someone's mute and deafen, as everyone sees them.
+struct PeerMute: Codable, Hashable {
+    var muted: Bool
+    var deafened: Bool
+}
+
+/// The call's encryption (core/voice_crypto.go's snapshot).
+struct CallEncryption: Decodable, Equatable {
+    struct Peer: Decodable, Equatable, Hashable {
+        var user: String
+        /// ok, waiting, unsupported, changed, playonly, unapproved
+        var status: String
+    }
+    var active = false
+    var code = ""
+    var peers: [Peer] = []
+    /// Why nobody's getting this phone's key ("" if they are): then nobody
+    /// can hear you.
+    var noKeys: String?
+
+    enum CodingKeys: String, CodingKey {
+        case active, code, peers
+        case noKeys = "no_keys"
+    }
+}
+
+/// Hands everyone's voices from Go straight to the sound engine (on Go's
+/// goroutines; never touches the main thread).
+final class VoiceSinkBridge: NSObject, ChriscordVoiceSinkProtocol, @unchecked Sendable {
+    let engine: VoiceEngine
+    init(engine: VoiceEngine) { self.engine = engine }
+
+    func onVoiceAudio(_ username: String?, opus: Data?, lost: Int) {
+        guard let username, let opus, !opus.isEmpty else { return }
+        engine.receive(user: username, opus: opus, lost: lost)
+    }
+}
+
+/// Calls: who's in which voice channel on the server, and the one this
+/// phone is in. Like the desktop, mute and deafen stay as you left them,
+/// for the next call.
+@MainActor
+@Observable
+final class CallStore {
+    // The whole server's voice channels (voice_state).
+    var channels: [String: [String]] = [:]
+    var reconnecting: [String: [String]] = [:]
+    var muteStates: [String: PeerMute] = [:]
+    var serverMuted: Set<String> = []
+    var serverDeafened: Set<String> = []
+
+    // The call this phone is in.
+    var boardID: String?
+    var boardName = ""
+    /// connecting, connected, disconnected, failed, reconnecting
+    var connection = ""
+    /// Who's talking in this call (everyone else's from the server, yours
+    /// from your own microphone).
+    var speaking: Set<String> = []
+    /// Whoever talked last (the little tile shows them).
+    var lastSpeaker: String?
+    var encryption = CallEncryption()
+    var joinedAt: Date?
+
+    var muted = UserDefaults.standard.bool(forKey: "voiceMuted")
+    var deafened = UserDefaults.standard.bool(forKey: "voiceDeafened")
+
+    /// The call screen is up (false: the little tile floats instead).
+    var presented = false
+    /// Where the little tile sits (its centre), once it's been dragged.
+    var tileCenter: CGPoint?
+
+    // Asking for the microphone.
+    var micExplain = false
+    var micDenied = false
+    /// The channel waiting on the microphone question.
+    private(set) var pendingJoin: Board?
+
+    var inCall: Bool { boardID != nil }
+
+    @ObservationIgnored let engine = VoiceEngine()
+    @ObservationIgnored private let sink: VoiceSinkBridge
+    @ObservationIgnored private let core: Core
+    @ObservationIgnored weak var chat: ChatStore?
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+
+    init(core: Core) {
+        self.core = core
+        sink = VoiceSinkBridge(engine: engine)
+        core.c.setVoiceSink(sink)
+        let c = core
+        engine.onFrame = { data in c.c.sendVoiceFrame(data) }
+        engine.onSpeaking = { [weak self] open in
+            c.c.setSpeaking(open)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.setSpeaking(self?.me ?? "", open) }
+            }
+        }
+        engine.onFailure = { [weak self] text in
+            MainActor.assumeIsolated { self?.chat?.notice = text }
+        }
+        engine.muted = muted
+        engine.deafened = deafened
+    }
+
+    var me: String { chat?.username ?? "" }
+
+    /// Everyone in this call, you first, then by name.
+    var participants: [String] {
+        guard let b = boardID else { return [] }
+        var list = (channels[b] ?? []).filter { $0 != me }
+        list.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return [me] + list
+    }
+
+    /// Who the little tile shows: whoever's talking (someone else first),
+    /// else whoever talked last, else you.
+    var tileUser: String {
+        if let s = lastSpeaker, speaking.contains(s), s != me { return s }
+        if let other = participants.first(where: { $0 != me && speaking.contains($0) }) { return other }
+        if speaking.contains(me) { return me }
+        if let s = lastSpeaker, participants.contains(s) { return s }
+        return me
+    }
+
+    func occupants(_ boardID: String) -> [String] {
+        var list = channels[boardID] ?? []
+        if boardID == self.boardID, !list.contains(me) { list.append(me) }
+        return list.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    func status(_ user: String) -> PeerMute {
+        if user == me, inCall { return PeerMute(muted: muted || deafened, deafened: deafened) }
+        return muteStates[user] ?? PeerMute(muted: false, deafened: false)
+    }
+
+    // MARK: - Joining and leaving
+
+    /// Tapping a voice channel (or its people): opens the call if you're in
+    /// it, joins it otherwise. The first time, the microphone is asked for.
+    func open(_ board: Board) {
+        if boardID == board.id {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.88)) { presented = true }
+            return
+        }
+        guard chat?.can(Perm.connect) ?? false else {
+            chat?.notice = "You don’t have permission to join voice channels on this server"
+            return
+        }
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
+            start(board)
+        case .denied:
+            pendingJoin = board
+            micDenied = true
+        default:
+            pendingJoin = board
+            micExplain = true
+        }
+    }
+
+    /// After Chriscord's own explanation: iOS's microphone question.
+    func askForMicrophone() {
+        let board = pendingJoin
+        micExplain = false
+        Task {
+            let ok = await AVAudioApplication.requestRecordPermission()
+            guard let board else { return }
+            if ok {
+                pendingJoin = nil
+                start(board)
+            } else {
+                pendingJoin = board
+                micDenied = true
+            }
+        }
+    }
+
+    /// No microphone: join anyway, muted (you can still listen).
+    func joinWithoutMicrophone() {
+        micDenied = false
+        guard let board = pendingJoin else { return }
+        pendingJoin = nil
+        if !muted { setMuted(true, sound: false) }
+        start(board)
+    }
+
+    /// A microphone question closed: forget the channel it was for, unless
+    /// another question has taken over.
+    func micPromptClosed() {
+        DispatchQueue.main.async { [self] in
+            if !micExplain && !micDenied { pendingJoin = nil }
+        }
+    }
+
+    func openSettings() {
+        micDenied = false
+        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+    }
+
+    private func start(_ board: Board) {
+        if inCall { leave() }
+        if AVAudioApplication.shared.recordPermission != .granted, !muted { setMuted(true, sound: false) }
+        do {
+            try engine.start()
+        } catch {
+            chat?.notice = "Couldn’t start the call’s sound: \(error.localizedDescription)"
+            return
+        }
+        engine.muted = muted || deafened
+        engine.deafened = deafened
+        core.c.setVoiceMuted(muted || deafened)
+        core.c.setVoiceDeafened(deafened)
+        boardID = board.id
+        boardName = board.name
+        connection = "connecting"
+        speaking = []
+        lastSpeaker = nil
+        encryption = CallEncryption()
+        joinedAt = Date()
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) { presented = true }
+        engine.play("join")
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let core = self.core, id = board.id, others = othersJSON(board.id)
+        Task {
+            do {
+                try await background { try core.c.joinVoice(id, others: others) }
+            } catch {
+                guard self.boardID == id else { return }
+                self.chat?.notice = "Couldn’t join \(board.name): \(error.localizedDescription)"
+                self.endLocal(sound: false)
+            }
+        }
+    }
+
+    /// Hangs up.
+    func leave() {
+        guard inCall else { return }
+        let core = self.core
+        Task.detached { core.c.leaveVoice() }
+        endLocal(sound: true)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    /// The call's over here (left, moved, removed, or the server went).
+    func endLocal(sound: Bool = true) {
+        guard inCall else { return }
+        reconnectTask?.cancel()
+        if sound { engine.play("leave") }
+        engine.stop(after: sound ? 0.9 : 0)
+        boardID = nil
+        connection = ""
+        speaking = []
+        lastSpeaker = nil
+        encryption = CallEncryption()
+        joinedAt = nil
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { presented = false }
+    }
+
+    /// Off the server altogether (left it, switched, signed out).
+    func serverGone() {
+        endLocal(sound: inCall)
+        channels = [:]
+        reconnecting = [:]
+        muteStates = [:]
+        serverMuted = []
+        serverDeafened = []
+    }
+
+    /// The connection to the server came back: the server took us out of
+    /// the call when it went, so join it again.
+    func serverReconnected() {
+        guard let b = boardID else { return }
+        connection = "reconnecting"
+        core.c.setVoiceMuted(muted || deafened)
+        core.c.setVoiceDeafened(deafened)
+        let core = self.core, others = othersJSON(b)
+        Task {
+            do {
+                try await background { try core.c.joinVoice(b, others: others) }
+            } catch {
+                self.chat?.notice = "Couldn’t rejoin the call: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func othersJSON(_ board: String) -> String {
+        let others = (channels[board] ?? []).filter { $0 != me }
+        return (try? String(data: JSONEncoder().encode(others), encoding: .utf8)) ?? "[]"
+    }
+
+    // MARK: - Mute and deafen
+
+    func toggleMute() {
+        // Unmuting while deafened undeafens too (as Discord does).
+        if deafened && muted {
+            setDeafened(false)
+            return
+        }
+        setMuted(!muted, sound: true)
+    }
+
+    func toggleDeafen() {
+        setDeafened(!deafened)
+    }
+
+    private func setMuted(_ on: Bool, sound: Bool) {
+        if !on, AVAudioApplication.shared.recordPermission != .granted {
+            micDenied = true
+            return
+        }
+        muted = on
+        UserDefaults.standard.set(on, forKey: "voiceMuted")
+        engine.muted = on || deafened
+        if on { setSpeaking(me, false) }
+        let core = self.core
+        Task.detached { core.c.setVoiceMuted(on) }
+        if sound { engine.play(on ? "mute" : "unmute") }
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    /// Deafening mutes too, and undeafening unmutes (the desktop's toggle)
+    /// — unless there's no microphone to unmute.
+    private func setDeafened(_ on: Bool) {
+        let mic = AVAudioApplication.shared.recordPermission == .granted
+        deafened = on
+        muted = on || !mic
+        UserDefaults.standard.set(deafened, forKey: "voiceDeafened")
+        UserDefaults.standard.set(muted, forKey: "voiceMuted")
+        engine.deafened = deafened
+        engine.muted = muted
+        if muted { setSpeaking(me, false) }
+        let core = self.core, m = muted, d = deafened
+        Task.detached {
+            core.c.setVoiceMuted(m)
+            core.c.setVoiceDeafened(d)
+        }
+        engine.play(on ? "deafen" : "undeafen")
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    private func setSpeaking(_ user: String, _ on: Bool) {
+        guard !user.isEmpty else { return }
+        if on {
+            speaking.insert(user)
+            lastSpeaker = user
+        } else {
+            speaking.remove(user)
+        }
+    }
+
+    // MARK: - Events from Go
+
+    private struct StateEvent: Decodable {
+        var channels: [String: [String]]?
+        var reconnecting: [String: [String]]?
+        var muteStates: [String: PeerMute]?
+        var serverMuted: [String]?
+        var serverDeafened: [String]?
+        enum CodingKeys: String, CodingKey {
+            case channels, reconnecting
+            case muteStates = "mute_states"
+            case serverMuted = "server_muted"
+            case serverDeafened = "server_deafened"
+        }
+    }
+
+    private struct SpeakingEvent: Decodable {
+        var boardID: String
+        var username: String
+        var speaking: Bool
+        enum CodingKeys: String, CodingKey { case username, speaking; case boardID = "board_id" }
+    }
+
+    private struct MuteEvent: Decodable {
+        var username: String
+        var muted: Bool
+        var deafened: Bool
+    }
+
+    private struct SnapshotEvent: Decodable {
+        struct Entry: Decodable { var username: String; var muted: Bool; var deafened: Bool }
+        var statuses: [Entry]
+    }
+
+    /// true if it was a call event.
+    func handle(kind: String, payload: String) -> Bool {
+        switch kind {
+        case "voice_state":
+            guard let s = StateEvent.decode(payload) else { return true }
+            let before = boardID.map { Set(channels[$0] ?? []) } ?? []
+            channels = s.channels ?? [:]
+            reconnecting = s.reconnecting ?? [:]
+            if let m = s.muteStates { muteStates.merge(m) { _, new in new } }
+            serverMuted = Set(s.serverMuted ?? [])
+            serverDeafened = Set(s.serverDeafened ?? [])
+            if let b = boardID {
+                let now = Set(channels[b] ?? [])
+                for gone in before.subtracting(now) where gone != me {
+                    engine.forget(gone)
+                    speaking.remove(gone)
+                }
+            }
+        case "voice_speaking":
+            guard let e = SpeakingEvent.decode(payload), e.boardID == boardID, e.username != me else { return true }
+            setSpeaking(e.username, e.speaking)
+        case "voice_mute_state":
+            guard let e = MuteEvent.decode(payload) else { return true }
+            muteStates[e.username] = PeerMute(muted: e.muted, deafened: e.deafened)
+        case "voice_status_snapshot":
+            guard let e = SnapshotEvent.decode(payload) else { return true }
+            for s in e.statuses { muteStates[s.username] = PeerMute(muted: s.muted, deafened: s.deafened) }
+        case "voice_connection":
+            guard inCall, let d = [String: String].decode(payload), let state = d["state"] else { return true }
+            connection = state
+            if state == "failed" { reconnectSoon() }
+        case "voice_e2ee":
+            if let e = CallEncryption.decode(payload) { encryption = e }
+        case "voice_removed":
+            let why = [String: String].decode(payload)?["message"] ?? ""
+            endLocal()
+            chat?.notice = why.isEmpty ? "You were taken out of the call" : why
+        case "voice_moved":
+            endLocal()
+            chat?.notice = "Your call moved to your other device"
+        case "voice_move":
+            guard let d = [String: String].decode(payload), let id = d["board_id"],
+                  let board = chat?.rooms.flatMap(\.boards).first(where: { $0.id == id }) else { return true }
+            endLocal(sound: false)
+            start(board)
+            if let by = d["by"], !by.isEmpty { chat?.notice = "\(chat?.displayName(by) ?? by) moved you to \(board.name)" }
+        case "voice_error":
+            chat?.notice = [String: String].decode(payload)?["message"]
+        default:
+            return false
+        }
+        return true
+    }
+
+    /// The call's connection failed (the network changed, say): rebuild it
+    /// in place after a moment, as the desktop does.
+    private func reconnectSoon() {
+        reconnectTask?.cancel()
+        guard let b = boardID else { return }
+        connection = "reconnecting"
+        let core = self.core
+        reconnectTask = Task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, self.boardID == b else { return }
+            let others = self.othersJSON(b)
+            _ = try? await background { try core.c.reconnectVoice(others) }
+        }
+    }
+}

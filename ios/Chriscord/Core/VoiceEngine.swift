@@ -1,0 +1,455 @@
+import AVFoundation
+import Copus   // libopus, from the swift-opus package (project.yml)
+import os
+
+/// The sound side of a call: the microphone in, everyone else out. The Go
+/// core (core/voice.go) does the connection and the encryption; this does
+/// what the desktop does with PortAudio and libopus.
+///
+/// - Microphone: AVAudioEngine with iOS's voice processing on (echo
+///   cancelling, noise suppression and level, the same processing FaceTime
+///   uses), turned into 48 kHz mono, cut into 20 ms frames, gated by the
+///   speaking detector (the desktop's automatic input sensitivity) and
+///   encoded as Opus. Each packet goes to `onFrame` (→ Go → the call).
+/// - Speaker: each person's Opus packets arrive through `receive` and are
+///   decoded into their own little queue; one source node mixes them all.
+///   A queue waits until it holds 60 ms before it plays (so a late packet
+///   doesn't click), and a backlog after a network stall is skipped rather
+///   than kept as delay (the desktop's trimVoiceQueue).
+///
+/// Thread-safe: `receive` runs on Go's goroutines, the mixer on the audio
+/// thread, the microphone on the engine's tap thread, the rest on main.
+final class VoiceEngine: @unchecked Sendable {
+    static let sampleRate = 48_000.0
+    static let frame = 960 // 20 ms
+
+    /// One encoded 20 ms frame from the microphone (tap thread). Not called
+    /// while muted.
+    var onFrame: ((Data) -> Void)?
+    /// Your speaking ring turned on or off (tap thread).
+    var onSpeaking: ((Bool) -> Void)?
+    /// The engine stopped and couldn't restart by itself (main thread).
+    var onFailure: ((String) -> Void)?
+
+    private let engine = AVAudioEngine()
+    private var source: AVAudioSourceNode?
+    private let sfxPlayer = AVAudioPlayerNode()
+    private var sfx: [String: AVAudioPCMBuffer] = [:]
+    private var running = false
+    private var built = false
+    /// Bumped by start and stop: a delayed stop that's been overtaken
+    /// (leaving one call for another) does nothing.
+    private var stopToken = 0
+    private var observers: [NSObjectProtocol] = []
+
+    // Shared with the audio thread: everything below `lock`.
+    private let lock = UnfairLock()
+    private var remotes: [String: RemoteVoice] = [:]
+    private var _muted = false
+    private var _deafened = false
+    private var volumes: [String: Float] = [:]
+
+    // Microphone state, only touched on the tap thread.
+    private var converter: AVAudioConverter?
+    private var encoder: OpaquePointer?
+    private var pending: [Float] = []
+    private let gate = SpeakingGate()
+    private var pcm = [Int16](repeating: 0, count: VoiceEngine.frame)
+    private var packet = [UInt8](repeating: 0, count: 1500)
+
+    private static let mono48k = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
+                                               channels: 1, interleaved: false)!
+
+    init() {
+        var err: Int32 = 0
+        encoder = opus_encoder_create(Int32(Self.sampleRate), 1, OPUS_APPLICATION_VOIP, &err)
+        if err != OPUS_OK { encoder = nil }
+        for name in ["join", "leave", "mute", "unmute", "deafen", "undeafen"] {
+            if let url = Bundle.main.url(forResource: name, withExtension: "wav"),
+               let file = try? AVAudioFile(forReading: url),
+               let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+               (try? file.read(into: buf)) != nil {
+                sfx[name] = buf
+            }
+        }
+    }
+
+    deinit {
+        if let encoder { opus_encoder_destroy(encoder) }
+    }
+
+    var muted: Bool {
+        get { lock.locked { _muted } }
+        set { lock.locked { _muted = newValue } }
+    }
+
+    var deafened: Bool {
+        get { lock.locked { _deafened } }
+        set { lock.locked { _deafened = newValue } }
+    }
+
+    /// How loud someone plays for you (1 = 100%, 0 = muted for you).
+    func setVolume(_ v: Float, for user: String) {
+        lock.locked { volumes[user] = v == 1 ? nil : v }
+    }
+
+    // MARK: - Starting and stopping
+
+    func start() throws {
+        guard !running else { return }
+        stopToken += 1
+        let session = AVAudioSession.sharedInstance()
+        // .voiceChat is what turns on the phone's call processing; speaker
+        // by default (like Discord), Bluetooth headsets allowed.
+        try session.setCategory(.playAndRecord, mode: .voiceChat,
+                                options: [.allowBluetooth, .defaultToSpeaker])
+        try? session.setPreferredSampleRate(Self.sampleRate)
+        try? session.setPreferredIOBufferDuration(0.01)
+        try session.setActive(true)
+        if built { teardown() } // the last call's, still winding down
+        try build()
+        built = true
+        running = true
+        watch()
+    }
+
+    /// Stops after `after` seconds (time for the leave sound to play).
+    func stop(after: TimeInterval = 0) {
+        guard running else { return }
+        running = false
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        observers = []
+        stopToken += 1
+        let token = stopToken
+        let finish = { [self] in
+            guard token == stopToken else { return } // started again meanwhile
+            teardown()
+            built = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            lock.locked { remotes = [:] }
+        }
+        if after > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: finish)
+        } else {
+            finish()
+        }
+    }
+
+    private func build() throws {
+        let input = engine.inputNode
+        // Echo cancelling: without it the phone's speaker comes straight
+        // back into its microphone.
+        try input.setVoiceProcessingEnabled(true)
+
+        let src = AVAudioSourceNode(format: Self.mono48k) { [unowned self] silence, _, frames, abl in
+            let out = UnsafeMutableAudioBufferListPointer(abl)
+            guard let data = out[0].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            let n = Int(frames)
+            data.update(repeating: 0, count: n)
+            if !self.mix(into: data, count: n) { silence.pointee = true }
+            return noErr
+        }
+        source = src
+        engine.attach(src)
+        engine.connect(src, to: engine.mainMixerNode, format: Self.mono48k)
+        engine.attach(sfxPlayer)
+        let sounds = sfx.values.first?.format
+        if let sounds {
+            engine.connect(sfxPlayer, to: engine.mainMixerNode, format: sounds)
+        }
+
+        let inFormat = input.outputFormat(forBus: 0)
+        guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else {
+            throw NSError(domain: "chriscord.voice", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "No microphone is available"])
+        }
+        converter = AVAudioConverter(from: inFormat, to: Self.mono48k)
+        converter?.downmix = true
+        pending.removeAll(keepingCapacity: true)
+        gate.reset()
+        input.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { [unowned self] buf, _ in
+            self.captured(buf)
+        }
+        engine.prepare()
+        try engine.start()
+        if sounds != nil { sfxPlayer.play() }
+    }
+
+    private func teardown() {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        if let source { engine.detach(source) }
+        source = nil
+        if engine.attachedNodes.contains(sfxPlayer) { engine.detach(sfxPlayer) }
+        converter = nil
+        if gate.reset() { onSpeaking?(false) }
+    }
+
+    /// Rebuilds the graph after iOS changed it under us (a headset
+    /// plugged in, a phone call ended, the media server restarting).
+    private func rebuild() {
+        guard running else { return }
+        teardown()
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            try build()
+        } catch {
+            built = false
+            onFailure?("The call's sound stopped: \(error.localizedDescription)")
+        }
+    }
+
+    private func watch() {
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            // iOS stops the engine when the hardware changes under it; a
+            // change it carried on through needs nothing.
+            guard let self, !self.engine.isRunning else { return }
+            self.rebuild()
+        })
+        observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+            self?.rebuild() // a phone call (say) took the microphone; it's back
+        })
+        observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.rebuild()
+        })
+    }
+
+    // MARK: - Sounds
+
+    /// One of the desktop's sound pack (join, leave, mute, unmute, deafen,
+    /// undeafen), mixed into the call.
+    func play(_ name: String) {
+        guard running, let buf = sfx[name], engine.isRunning, sfxPlayer.engine != nil else { return }
+        if !sfxPlayer.isPlaying { sfxPlayer.play() }
+        sfxPlayer.scheduleBuffer(buf, at: nil, options: [])
+    }
+
+    // MARK: - Everyone else
+
+    /// One Opus packet from `user` (from Go, on its goroutine). `lost`
+    /// packets just before it went missing: they're filled in with Opus'
+    /// loss concealment, so a gap sounds like a smear rather than a click.
+    func receive(user: String, opus: Data, lost: Int) {
+        let r: RemoteVoice? = lock.locked {
+            if let r = remotes[user] { return r }
+            guard let r = RemoteVoice() else { return nil }
+            remotes[user] = r
+            return r
+        }
+        guard let r else { return }
+        r.decodeLock.lock()
+        defer { r.decodeLock.unlock() }
+        if lost > 0, lost <= 5 {
+            for _ in 0..<lost {
+                let n = r.scratch.withUnsafeMutableBufferPointer {
+                    opus_decode_float(r.decoder, nil, 0, $0.baseAddress, Int32(Self.frame), 0)
+                }
+                if n > 0 { push(r, count: Int(n)) }
+            }
+        }
+        let n = opus.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int32 in
+            guard let p = raw.bindMemory(to: UInt8.self).baseAddress else { return -1 }
+            return r.scratch.withUnsafeMutableBufferPointer {
+                opus_decode_float(r.decoder, p, Int32(raw.count), $0.baseAddress, Int32(RemoteVoice.maxFrame), 0)
+            }
+        }
+        if n > 0 { push(r, count: Int(n)) }
+    }
+
+    private func push(_ r: RemoteVoice, count: Int) {
+        lock.locked { r.write(r.scratch, count: count) }
+    }
+
+    /// Someone left the call: their queue and decoder go.
+    func forget(_ user: String) {
+        lock.locked { remotes[user] = nil }
+    }
+
+    /// Audio thread. false when nothing was playing.
+    private func mix(into out: UnsafeMutablePointer<Float>, count n: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        var any = false
+        let deaf = _deafened
+        for (user, r) in remotes {
+            let vol = deaf ? 0 : (volumes[user] ?? 1)
+            if r.read(into: out, count: n, volume: vol) { any = true }
+        }
+        if any {
+            for i in 0..<n { out[i] = max(-1, min(1, out[i])) }
+        }
+        return any
+    }
+
+    // MARK: - The microphone
+
+    /// Tap thread: converts what the microphone gave to 48 kHz mono and
+    /// sends it on in 20 ms frames.
+    private func captured(_ buf: AVAudioPCMBuffer) {
+        guard let converter else { return }
+        let ratio = Self.sampleRate / buf.format.sampleRate
+        let cap = AVAudioFrameCount(Double(buf.frameLength) * ratio + 32)
+        guard let out = AVAudioPCMBuffer(pcmFormat: Self.mono48k, frameCapacity: cap) else { return }
+        var fed = false
+        var err: NSError?
+        _ = converter.convert(to: out, error: &err) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buf
+        }
+        guard err == nil, let ch = out.floatChannelData?[0] else { return }
+        pending.append(contentsOf: UnsafeBufferPointer(start: ch, count: Int(out.frameLength)))
+        while pending.count >= Self.frame {
+            frame(Array(pending[0..<Self.frame]))
+            pending.removeFirst(Self.frame)
+        }
+    }
+
+    private func frame(_ samples: [Float]) {
+        if muted {
+            // A real mute: nothing is sent at all (as the desktop).
+            if gate.reset() { onSpeaking?(false) }
+            return
+        }
+        let (open, changed) = gate.process(samples)
+        if changed { onSpeaking?(open) }
+        guard let encoder else { return }
+        // Below the speaking threshold silence is sent instead, which keeps
+        // the stream's timing steady rather than stopping and starting it.
+        for i in 0..<Self.frame {
+            pcm[i] = open ? Int16(max(-1, min(1, samples[i])) * 32767) : 0
+        }
+        let n = pcm.withUnsafeBufferPointer { p in
+            packet.withUnsafeMutableBufferPointer { o in
+                opus_encode(encoder, p.baseAddress, Int32(Self.frame), o.baseAddress, Int32(o.count))
+            }
+        }
+        if n > 0 { onFrame?(Data(packet[0..<Int(n)])) }
+    }
+}
+
+/// One other person's voice: their decoder and what's waiting to play.
+/// Everything except the decoder (decodeLock) is under the engine's lock.
+final class RemoteVoice {
+    static let maxFrame = 5760     // the longest Opus packet (120 ms)
+    static let capacity = 48_000   // 1 s
+    static let target = 48 * 60    // start playing / catch up to: 60 ms
+    static let high = 48 * 120     // over this for 2 s: catch up
+    static let most = 48 * 250     // over this: catch up straight away
+
+    let decoder: OpaquePointer
+    let decodeLock = NSLock()
+    var scratch = [Float](repeating: 0, count: RemoteVoice.maxFrame)
+    private var ring = [Float](repeating: 0, count: RemoteVoice.capacity)
+    private var head = 0  // next to read
+    private var count = 0
+    private var priming = true
+    private var fade = 0  // samples left of a fade-in
+    private var highFor = 0
+
+    init?() {
+        var err: Int32 = 0
+        guard let d = opus_decoder_create(Int32(VoiceEngine.sampleRate), 1, &err), err == OPUS_OK else { return nil }
+        decoder = d
+    }
+
+    deinit { opus_decoder_destroy(decoder) }
+
+    func write(_ src: [Float], count n: Int) {
+        for i in 0..<n {
+            if count == Self.capacity { head = (head + 1) % Self.capacity; count -= 1 } // full: oldest goes
+            ring[(head + count) % Self.capacity] = src[i]
+            count += 1
+        }
+        if count > Self.most { skip(to: Self.target) }
+    }
+
+    private func skip(to keep: Int) {
+        let drop = count - keep
+        guard drop > 0 else { return }
+        head = (head + drop) % Self.capacity
+        count = keep
+        fade = 240
+    }
+
+    /// Adds up to n samples into out. true if anything played.
+    func read(into out: UnsafeMutablePointer<Float>, count n: Int, volume: Float) -> Bool {
+        if priming {
+            guard count >= Self.target else { return false }
+            priming = false
+            fade = 240 // 5 ms fade-in: no click as it starts
+        }
+        // A backlog that's stayed for 2 s (after a network stall) is
+        // skipped, so it doesn't stay as delay for the rest of the call.
+        if count > Self.high {
+            highFor += n
+            if highFor > 96_000 { skip(to: Self.target); highFor = 0 }
+        } else {
+            highFor = 0
+        }
+        let take = min(n, count)
+        for i in 0..<take {
+            var s = ring[(head + i) % Self.capacity] * volume
+            if fade > 0 { s *= Float(240 - fade) / 240; fade -= 1 }
+            out[i] += s
+        }
+        head = (head + take) % Self.capacity
+        count -= take
+        if take < n { priming = true } // ran dry: wait for a cushion again
+        return take > 0
+    }
+}
+
+/// The desktop's automatic input sensitivity: open while the frame is
+/// clearly above the room's background (12 dB over it, kept between −65
+/// and −30 dBFS), held open through short pauses between words.
+final class SpeakingGate {
+    private var noise: Float = -60
+    private var hang = 0
+    private(set) var open = false
+
+    /// Closes the gate. true if it was open.
+    @discardableResult
+    func reset() -> Bool {
+        let was = open
+        open = false
+        hang = 0
+        return was
+    }
+
+    func process(_ s: [Float]) -> (open: Bool, changed: Bool) {
+        var sum: Float = 0
+        for v in s { sum += v * v }
+        let rms = (sum / Float(s.count)).squareRoot()
+        let db = rms > 0 ? 20 * log10(rms) : -100
+        // The background: follows quiet quickly, loudness only slowly
+        // (about 1 dB a second), so speech doesn't count as background.
+        noise = db < noise ? noise * 0.8 + db * 0.2 : noise + 0.02
+        let threshold = max(-65, min(-30, noise + 12))
+        if db > threshold { hang = 15 } else if hang > 0 { hang -= 1 }
+        let now = hang > 0
+        defer { open = now }
+        return (now, now != open)
+    }
+}
+
+/// os_unfair_lock, which is fine to take on the audio thread (briefly).
+final class UnfairLock: @unchecked Sendable {
+    private let p: UnsafeMutablePointer<os_unfair_lock>
+    init() {
+        p = .allocate(capacity: 1)
+        p.initialize(to: os_unfair_lock())
+    }
+    deinit { p.deallocate() }
+    func lock() { os_unfair_lock_lock(p) }
+    func unlock() { os_unfair_lock_unlock(p) }
+    func locked<T>(_ body: () -> T) -> T {
+        lock()
+        defer { unlock() }
+        return body()
+    }
+}

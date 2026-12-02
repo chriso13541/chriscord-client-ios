@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -77,6 +78,17 @@ type Client struct {
 
 	cloudServer    string
 	approvalCancel chan struct{}
+
+	// Calls (voice.go): the connection, its encryption (voice_crypto.go)
+	// and the signed member list that decides who gets our call keys
+	// (roster_client.go).
+	voiceMu       sync.Mutex
+	voice         *voiceSession
+	voiceSink     VoiceSink
+	voiceMuted    atomic.Bool
+	voiceDeafened atomic.Bool
+	callKeys      *callCrypto
+	roster        *rosterClient
 }
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
@@ -93,6 +105,9 @@ func NewClient(dataDir string) *Client {
 	os.MkdirAll(dataDir, 0700)
 	c := &Client{dataDir: dataDir}
 	c.e2 = newE2E(c)
+	c.callKeys = newCallCrypto(c)
+	c.roster = newRosterClient(c)
+	c.roster.onChange = c.callKeys.rosterChanged
 	return c
 }
 
@@ -364,6 +379,9 @@ func (c *Client) connect(domain, serverKey, invite string) error {
 	if id == nil {
 		return errors.New("unlock your account first")
 	}
+	c.mu.Lock()
+	prev := c.domain
+	c.mu.Unlock()
 	c.Disconnect()
 
 	if !strings.Contains(domain, "://") {
@@ -447,6 +465,10 @@ func (c *Client) connect(domain, serverKey, invite string) error {
 	c.domain, c.token, c.username, c.ws, c.current = domain, join.Token, join.Username, conn, ""
 	c.mu.Unlock()
 	c.e2.reset(domain + "|" + id.idHex)
+	if serverKeyOf(prev) != serverKeyOf(domain) {
+		c.callKeys.forget() // a different server: its calls are nothing to do with this one
+	}
+	c.roster.begin(domain, id.idHex)
 	c.presenceReset()
 	go c.e2.ensurePublished()
 	go c.reader(conn)
@@ -454,8 +476,10 @@ func (c *Client) connect(domain, serverKey, invite string) error {
 	return nil
 }
 
-// Disconnect closes the connection (keeps the account unlocked).
+// Disconnect closes the connection (keeps the account unlocked). A call
+// goes with it: the server takes us out of it when the socket closes.
 func (c *Client) Disconnect() {
+	c.stopVoice()
 	c.mu.Lock()
 	conn := c.ws
 	c.ws = nil
@@ -681,6 +705,7 @@ func (c *Client) reader(conn *websocket.Conn) {
 		c.mu.Unlock()
 		conn.Close()
 		if mine { // not when Disconnect or a new Connect closed it on purpose
+			c.stopVoice() // the server has taken us out of any call
 			c.emit("disconnected", struct{}{})
 		}
 	}()
@@ -693,7 +718,18 @@ func (c *Client) reader(conn *websocket.Conn) {
 		alive()
 		var m serverMsg
 		if err := json.Unmarshal(raw, &m); err != nil {
-			continue // voice key exchange and other shapes this app doesn't use yet
+			// Some shapes don't fit serverMsg; a call's key exchange must
+			// still get through.
+			var head struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(raw, &head) == nil && head.Type == "voice_e2ee" {
+				c.callKeys.handleMessage(raw)
+			}
+			continue
+		}
+		if c.handleVoice(m.Type, &m, raw) {
+			continue
 		}
 		switch m.Type {
 		case "history":

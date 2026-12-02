@@ -140,14 +140,7 @@ private struct RoomSection: View {
             if !folded {
                 ForEach(room.boards) { board in
                     if room.isVoice {
-                        ChannelRow(icon: "volume_up", name: board.name, active: false, muted: true) {
-                            Text("SOON")
-                                .font(.system(size: 10, weight: .heavy))
-                                .foregroundStyle(p.textMuted)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(p.bgLight, in: Capsule())
-                        }
-                        .padding(.horizontal, 8)
+                        VoiceChannelRow(board: board)
                     } else {
                         let active = store.activeBoard?.id == board.id
                         let mentions = store.mentionCounts[board.id] ?? 0
