@@ -9,10 +9,12 @@ import Observation
 /// - **Wi-Fi** (or anything iOS doesn't call expensive): everything loads,
 ///   two pages of older messages are fetched ahead as you scroll up, and kept
 ///   pages are checked with the server again after 10 minutes.
-/// - **Mobile data**: pictures load (unless turned off); video frames and
-///   text/PDF previews wait for a tap (unless turned on); one page is fetched
-///   ahead (a page of messages is a few tens of KB); kept pages are trusted
-///   for a day before they're checked again.
+/// - **Mobile data**: pictures wait for a tap (always: loading every picture
+///   scrolled past cost too much data, and on a long scroll back it kept the
+///   phone busy); video frames and text/PDF previews wait for a tap too
+///   (unless turned on); one page is fetched ahead (a page of messages is a
+///   few tens of KB); kept pages are trusted for a day before they're
+///   checked again.
 /// - **Low Data Mode** (iOS's, on Wi-Fi or mobile data): only what you open
 ///   loads; nothing's fetched ahead or checked again.
 ///
@@ -28,8 +30,6 @@ final class DataSettings {
     var historyLimitMB: Int { didSet { save(historyLimitMB, "historyLimitMB") } }
     /// How much kept attachments may take (MB).
     var mediaLimitMB: Int { didSet { save(mediaLimitMB, "mediaLimitMB") } }
-    /// On mobile data: load pictures by themselves.
-    var cellularPictures: Bool { didSet { save(cellularPictures, "cellularPictures") } }
     /// On mobile data: load video frames and text/PDF previews by themselves.
     var cellularPreviews: Bool { didSet { save(cellularPreviews, "cellularPreviews") } }
     /// On mobile data: fetch older messages ahead while scrolling up.
@@ -40,7 +40,7 @@ final class DataSettings {
     var mediaBytes: Int64 = 0
 
     static let historyChoices = [50, 100, 250, 500]
-    static let mediaChoices = [256, 512, 1024, 2048, 5120]
+    static let mediaChoices = [512, 1024, 2048, 5120, 10240]
 
     /// Something changed that the Go core's told about (ChatStore.applyDataPolicy).
     @ObservationIgnored var onChange: (() -> Void)?
@@ -49,8 +49,7 @@ final class DataSettings {
         let d = UserDefaults.standard
         keepHistory = d.object(forKey: "keepHistory") as? Bool ?? true
         historyLimitMB = d.object(forKey: "historyLimitMB") as? Int ?? 100
-        mediaLimitMB = d.object(forKey: "mediaLimitMB") as? Int ?? 1024
-        cellularPictures = d.object(forKey: "cellularPictures") as? Bool ?? true
+        mediaLimitMB = d.object(forKey: "mediaLimitMB") as? Int ?? 2048
         cellularPreviews = d.object(forKey: "cellularPreviews") as? Bool ?? false
         cellularPreload = d.object(forKey: "cellularPreload") as? Bool ?? true
     }
@@ -74,7 +73,7 @@ final class DataSettings {
             return Policy(pictures: false, previews: false, prefetchPages: 0, revalidateSecs: 0)
         }
         if net.expensive {
-            return Policy(pictures: cellularPictures, previews: cellularPreviews,
+            return Policy(pictures: false, previews: cellularPreviews,
                           prefetchPages: cellularPreload ? 1 : 0, revalidateSecs: 24 * 3600)
         }
         return Policy(pictures: true, previews: true, prefetchPages: 2, revalidateSecs: 10 * 60)

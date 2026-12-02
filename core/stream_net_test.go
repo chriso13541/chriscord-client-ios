@@ -249,3 +249,24 @@ func TestNetworkChangeWakesRetry(t *testing.T) {
 		t.Fatal("still waiting")
 	}
 }
+
+// A whole download (a picture) isn't kept as chunks as well: the app keeps
+// the file, and keeping both wrote every picture twice.
+func TestSaveFileKeepsNoChunks(t *testing.T) {
+	plain, blob, key := sealed(t, fileChunk*3+7)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "x", time.Time{}, bytes.NewReader(blob))
+	}))
+	defer srv.Close()
+	c := NewClient("")
+	dir := t.TempDir()
+	c.SetCacheDir(dir, 0)
+	c.domain, c.token = srv.URL, "tok"
+	id := c.registerFile(fileMeta{URL: "/api/files/p.e2ee", Name: "p.jpg", Size: int64(len(plain)), Key: base64.StdEncoding.EncodeToString(key)})
+	if err := c.SaveFile(id, filepath.Join(t.TempDir(), "p.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	if n := dirSize(dir); n != 0 {
+		t.Fatalf("%d bytes of chunks kept", n)
+	}
+}

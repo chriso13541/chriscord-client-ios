@@ -210,7 +210,7 @@ final class ChatStore {
         // Attachments' chunks, still encrypted, kept once fetched: what's
         // been loaded opens again without the network (core/chunkcache.go).
         // Message history the same way (core/historycache.go).
-        core.c.setCacheDir(chunkDir, limitMB: data.mediaLimitMB)
+        core.c.setCacheDir(chunkDir, limitMB: data.mediaLimitMB / 2)
         core.c.setHistoryCacheDir(historyDir)
         network.onChange = { [weak self] iface, cameBack in self?.networkChanged(iface, cameBack: cameBack) }
         data.onChange = { [weak self] in self?.applyDataPolicy() }
@@ -231,16 +231,58 @@ final class ChatStore {
         let core = self.core, keep = data.keepHistory, hl = data.historyLimitMB, ml = data.mediaLimitMB, chunks = chunkDir
         Task.detached {
             core.c.setHistoryPolicy(keep, limitMB: hl, prefetchPages: p.prefetchPages, revalidateSecs: p.revalidateSecs)
-            core.c.setCacheDir(chunks, limitMB: ml)
+            // Half the media limit for videos' chunks (Go), half for the
+            // opened pictures and files (tidyFiles).
+            core.c.setCacheDir(chunks, limitMB: ml / 2)
+        }
+        scheduleFilesTidy()
+    }
+
+    // MARK: Opened pictures and files (Caches/files)
+
+    @ObservationIgnored private var filesTidy: Task<Void, Never>?
+
+    /// Keeps Caches/files (pictures and files as opened, one folder each)
+    /// under half the media limit, losing what was used longest ago first.
+    /// Runs a little after the last download, never during a burst of them.
+    private func scheduleFilesTidy() {
+        filesTidy?.cancel()
+        let limit = Int64(data.mediaLimitMB / 2) << 20
+        filesTidy = Task {
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard !Task.isCancelled else { return }
+            await Task.detached(priority: .background) { Self.tidyFiles(limit: limit) }.value
+        }
+    }
+
+    nonisolated private static func tidyFiles(limit: Int64) {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        guard let folders = try? fm.contentsOfDirectory(at: filesDir, includingPropertiesForKeys: keys) else { return }
+        var items: [(url: URL, size: Int64, used: Date)] = []
+        var total: Int64 = 0
+        for f in folders {
+            let size = folderSize(f)
+            let used = (try? f.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast
+            items.append((f, size, used))
+            total += size
+        }
+        guard total > limit else { return }
+        let keep = limit / 5 * 4
+        for item in items.sorted(by: { $0.used < $1.used }) where total > keep {
+            if (try? fm.removeItem(at: item.url)) != nil { total -= item.size }
         }
     }
 
     /// Whether all of an attachment's on the iPhone already (so showing it
     /// costs no data).
-    func isOnPhone(_ att: Attachment) -> Bool {
+    /// chunks: also count it if every encrypted chunk is kept (something
+    /// that was streamed). That's a file check per 64 KB, so only for small
+    /// files (text previews); pictures are kept as opened files anyway.
+    func isOnPhone(_ att: Attachment, chunks: Bool = false) -> Bool {
         guard let id = att.id, !id.isEmpty else { return false }
         if FileManager.default.fileExists(atPath: cachedFileURL(for: att, id: id).path) { return true }
-        return core.c.attachmentCached(id)
+        return chunks && core.c.attachmentCached(id)
     }
 
     /// How much space kept history and attachments take now.
@@ -1323,7 +1365,11 @@ final class ChatStore {
     func fileURL(for att: Attachment) async throws -> URL {
         guard let id = att.id, !id.isEmpty else { throw CocoaError(.fileNoSuchFile) }
         let dest = cachedFileURL(for: att, id: id)
-        if FileManager.default.fileExists(atPath: dest.path) { return dest }
+        if FileManager.default.fileExists(atPath: dest.path) {
+            // Used just now: tidying keeps it longest.
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: dest.deletingLastPathComponent().path)
+            return dest
+        }
         if let t = fileTasks[id] { return try await t.value }
         let core = self.core, path = dest.path
         let t = Task<URL, Error> {
@@ -1331,7 +1377,7 @@ final class ChatStore {
             return dest
         }
         fileTasks[id] = t
-        defer { fileTasks[id] = nil }
+        defer { fileTasks[id] = nil; scheduleFilesTidy() }
         return try await t.value
     }
 

@@ -286,7 +286,7 @@ struct TextFileCard: View {
 
     private func load() async {
         guard preview == nil else { return }
-        guard store.dataPolicy.previews || allowed || store.isOnPhone(attachment) else { held = true; return }
+        guard store.dataPolicy.previews || allowed || store.isOnPhone(attachment, chunks: true) else { held = true; return }
         held = false
         do {
             let pv = try await TextPreviews.shared.load(attachment, store: store)

@@ -138,8 +138,9 @@ func (c *Client) registerPlainFile(url string) string {
 // and writes it, decrypted, to destPath. Blocks: call it off the main thread.
 //
 // Encrypted attachments go chunk by chunk (copyPlain, stream.go): pieces
-// already on the phone aren't fetched again, and a download the network
-// breaks picks up where it stopped instead of starting over.
+// already on the phone (a video that was streamed) aren't fetched again,
+// and a download the network breaks picks up where it stopped instead of
+// starting over. The chunks aren't kept as well: the app keeps the file.
 func (c *Client) SaveFile(id, destPath string) error {
 	e, ok := c.files.get(id)
 	if !ok {
@@ -155,7 +156,7 @@ func (c *Client) SaveFile(id, destPath string) error {
 		return err
 	}
 	if e.aead != nil {
-		err = c.copyPlain(context.Background(), out, e, 0, e.size-1)
+		err = c.copyPlainKeeping(context.Background(), out, e, 0, e.size-1, false)
 	} else {
 		err = c.savePlain(out, e.url)
 	}

@@ -184,6 +184,13 @@ func (p *playerWriter) Write(b []byte) (int, error) {
 // server — fetched in runs, retried where they broke off — and are kept
 // as they arrive.
 func (c *Client) copyPlain(ctx context.Context, dst io.Writer, e fileEntry, from, to int64) error {
+	return c.copyPlainKeeping(ctx, dst, e, from, to, true)
+}
+
+// copyPlainKeeping is copyPlain, with keep saying whether fetched chunks
+// are kept. A whole download (SaveFile) doesn't keep them: the app keeps
+// the opened file instead, and keeping both wrote every picture twice.
+func (c *Client) copyPlainKeeping(ctx context.Context, dst io.Writer, e fileEntry, from, to int64, keep bool) error {
 	first, last := from/fileChunk, to/fileChunk
 	total := fileChunks(e.size)
 	key := c.cacheKey(e.url)
@@ -243,7 +250,9 @@ func (c *Client) copyPlain(ctx context.Context, dst io.Writer, e fileEntry, from
 			if plain, err = e.aead.Open(plain[:0], nonce, ct, nil); err != nil {
 				return fmt.Errorf("chunk %d didn't decrypt (tampered with?)", i)
 			}
-			c.chunks.put(key, i, ct)
+			if keep {
+				c.chunks.put(key, i, ct)
+			}
 		}
 		retry.ok()
 		start, stop := i*fileChunk, i*fileChunk+int64(len(plain))

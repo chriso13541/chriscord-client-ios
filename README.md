@@ -194,13 +194,15 @@ Scrolling up used to wait until you hit the top, then make a round trip for the 
 
 | | Wi-Fi | Mobile data | Low Data Mode |
 |---|---|---|---|
-| Pictures | load | load (setting) | tap to load |
+| Pictures | load | tap to load | tap to load |
 | Video frames, text and PDF previews | load | tap to load (setting) | tap to load |
 | Older messages fetched ahead | 2 pages | 1 page (setting) | none |
 | Kept messages checked again after | 10 min | 1 day | never |
 
 - Anything already on the phone shows whatever the network. A picture waiting for a tap shows its size. Tapping a video always plays it.
-- The page shows which network you're on, how much kept history and kept media take, a size limit for each (media: 256 MB to 5 GB, 1 GB by default), and buttons to clear each. Turning off "Keep message history" clears it.
+- Pictures loading by themselves (on Wi-Fi) wait until they've been on screen for a moment, so a long scroll doesn't download everything it passes, and only three download at once (two video frames).
+- A picture is kept once, as the opened file. (Its encrypted chunks used to be kept too, which wrote every picture twice.) Half the media limit is for pictures and files, half for videos' chunks, each losing what was used longest ago first. The chunks' total is counted once and then kept up to date, so nothing reads through every file until it's actually over the limit.
+- The page shows which network you're on, how much kept history and kept media take, a size limit for each (media: 512 MB to 10 GB, 2 GB by default), and buttons to clear each. Turning off "Keep message history" clears it.
 
 ## On the move
 

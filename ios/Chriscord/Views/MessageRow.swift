@@ -155,6 +155,32 @@ struct ViewerStart: Identifiable {
     var id: Int { index }
 }
 
+/// Lets only a few downloads run at once. Waiting is given up if the
+/// row asking scrolls away first (its task is cancelled).
+@MainActor
+final class DownloadGate {
+    static let pictures = DownloadGate(limit: 3)
+    static let previews = DownloadGate(limit: 2)
+    private let limit: Int
+    private var running = 0
+
+    init(limit: Int) { self.limit = limit }
+
+    /// true once there's room (and holds a place: leave() after); false
+    /// if the task was cancelled while waiting.
+    func enter() async -> Bool {
+        while running >= limit {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            if Task.isCancelled { return false }
+        }
+        if Task.isCancelled { return false }
+        running += 1
+        return true
+    }
+
+    func leave() { running = max(0, running - 1) }
+}
+
 /// A picture or video in a message: what the viewer zooms out of and back into.
 private struct MediaThumb: View {
     let attachment: Attachment
@@ -208,15 +234,33 @@ private struct MediaThumb: View {
                 // A frame from it, read through the streaming server — on
                 // mobile data only if previews load by themselves there
                 // (tapping still plays it).
-                guard policy.previews || store.isOnPhone(attachment) else { held = true; return }
+                let onPhone = store.isOnPhone(attachment) // (its opened copy; checking a video's every chunk costs too much here)
+                guard policy.previews || onPhone else { held = true; return }
                 held = false
+                if !onPhone {
+                    // Same as pictures: only once it's stayed on screen, a few at a time.
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    if Task.isCancelled { return }
+                }
+                guard await DownloadGate.previews.enter() else { return }
+                defer { DownloadGate.previews.leave() }
                 let img = await VideoThumbs.shared.thumbnail(for: attachment, store: store)
                 withAnimation(.easeOut(duration: 0.2)) { thumbnail = img }
                 return
             }
             guard attachment.isImage else { return }
-            guard policy.pictures || allowed || store.isOnPhone(attachment) else { held = true; return }
+            let onPhone = store.isOnPhone(attachment, chunks: false)
+            guard policy.pictures || allowed || onPhone else { held = true; return }
             held = false
+            if !onPhone && !allowed {
+                // Loading by itself: only once it's stayed on screen a
+                // moment (not every picture flicked past on a long scroll),
+                // and a few at a time.
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                if Task.isCancelled { return }
+            }
+            guard await DownloadGate.pictures.enter() else { return } // scrolled away while waiting
+            defer { DownloadGate.pictures.leave() }
             do {
                 let url = try await store.fileURL(for: attachment)
                 thumbnail = await Task.detached { Thumbnailer.downsample(url, maxPixel: 1200) }.value

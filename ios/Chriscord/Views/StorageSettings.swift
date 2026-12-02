@@ -18,15 +18,19 @@ struct StorageSettingsPage: View {
 
             SettingsSection("On mobile data") {
                 VStack(alignment: .leading, spacing: 14) {
-                    ToggleRow(label: "Load pictures automatically", isOn: $data.cellularPictures,
-                              detail: "Off: pictures show as a card with their size, and load when you tap them.")
+                    HStack(alignment: .top, spacing: 10) {
+                        Icon("image", size: 20).foregroundStyle(p.accent)
+                        Text("Pictures show as a card with their size, and load when you tap them. Ones you’ve already loaded show straight away.")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     divider
                     ToggleRow(label: "Load video and file previews automatically", isOn: $data.cellularPreviews,
                               detail: "A frame from each video, and the start of text files and PDFs. Off: they load when you tap. Tapping a video always plays it.")
                     divider
                     ToggleRow(label: "Load older messages ahead", isOn: $data.cellularPreload,
                               detail: "While you scroll up, the next page of older messages is fetched before you reach it, so scrolling doesn’t stop. A page is a few tens of KB.")
-                    FieldNote("On Wi-Fi everything loads by itself. With iOS’s Low Data Mode on (Wi-Fi or mobile data), only what you open loads, and nothing is fetched ahead or checked again.")
+                    FieldNote("On Wi-Fi, pictures and previews load by themselves as they come on screen (not ones you scroll straight past). With iOS’s Low Data Mode on (Wi-Fi or mobile data), only what you open loads, and nothing is fetched ahead or checked again.")
                 }
             }
 
@@ -54,7 +58,7 @@ struct StorageSettingsPage: View {
                 VStack(alignment: .leading, spacing: 14) {
                     usageRow("Using", bytes: data.mediaBytes, limitMB: data.mediaLimitMB)
                     LimitPicker(choices: DataSettings.mediaChoices, selection: $data.mediaLimitMB)
-                    FieldNote("What’s been loaded is kept, still encrypted, so a video you watched on Wi-Fi plays again on mobile data or with no signal. Past the limit, what you opened longest ago goes first. iOS may also clear it when the iPhone is low on space.")
+                    FieldNote("What’s been loaded is kept, so pictures you’ve seen show again without the network, and a video you watched on Wi-Fi plays again on mobile data or with no signal (kept still encrypted). Half the limit is for pictures and files, half for videos. Past it, what you opened longest ago goes first. iOS may also clear it when the iPhone is low on space.")
                     Button("Clear pictures, videos and files") { confirmMedia = true }
                         .buttonStyle(.chriscord(.ghost, fill: true))
                         .disabled(clearing)
@@ -84,7 +88,7 @@ struct StorageSettingsPage: View {
         let (icon, title, text): (String, String, String) = {
             if !net.online { return ("signal_cellular_alt", "No connection", "What’s kept on this iPhone still shows.") }
             if net.constrained { return ("signal_cellular_alt", "Low Data Mode is on", "Only what you open loads.") }
-            if net.expensive { return ("signal_cellular_alt", "On mobile data", "Loading follows the settings below.") }
+            if net.expensive { return ("signal_cellular_alt", "On mobile data", "Pictures load when you tap them.") }
             return ("public", net.interface == .wired ? "On a wired network" : "On Wi-Fi", "Everything loads by itself.")
         }()
         return HStack(spacing: 12) {

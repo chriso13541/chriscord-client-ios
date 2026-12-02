@@ -32,11 +32,15 @@ import (
 const defaultChunkCacheMB = 1024
 
 type chunkCache struct {
-	mu      sync.Mutex
-	dir     string // "": not kept
-	limit   int64
-	added   int64 // bytes written since the last tidy
-	tidying bool
+	mu    sync.Mutex
+	dir   string // "": not kept
+	limit int64
+	// How much is kept, counted once (in the background) and then kept up
+	// to date as chunks are written, so nothing has to look through every
+	// file until it's actually over the limit.
+	total    int64
+	measured bool
+	tidying  bool
 }
 
 // SetCacheDir sets where fetched attachment chunks are kept (a folder in
@@ -51,9 +55,13 @@ func (c *Client) SetCacheDir(dir string, limitMB int) {
 	}
 	k := &c.chunks
 	k.mu.Lock()
+	changed := k.dir != dir
 	k.dir, k.limit = dir, int64(limitMB)<<20
+	if changed {
+		k.total, k.measured = 0, false
+	}
 	k.mu.Unlock()
-	go k.tidy()
+	go k.tidy() // measures it the first time, and trims it if it's over
 }
 
 // ClearAttachmentCache empties it (signing out, say).
@@ -69,6 +77,9 @@ func (c *Client) ClearAttachmentCache() {
 	for _, e := range entries {
 		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
 	}
+	k.mu.Lock()
+	k.total, k.measured = 0, true
+	k.mu.Unlock()
 }
 
 // cacheKey names one attachment on one server.
@@ -138,11 +149,8 @@ func (k *chunkCache) put(key string, i int64, ct []byte) {
 		return
 	}
 	k.mu.Lock()
-	k.added += int64(len(ct))
-	due := k.added > 64<<20
-	if due {
-		k.added = 0
-	}
+	k.total += int64(len(ct))
+	due := k.measured && k.total > k.limit && !k.tidying
 	k.mu.Unlock()
 	if due {
 		go k.tidy()
@@ -212,6 +220,9 @@ func (k *chunkCache) tidy() {
 		total += size
 	}
 	if total <= limit {
+		k.mu.Lock()
+		k.total, k.measured = total, true
+		k.mu.Unlock()
 		return
 	}
 	sort.Slice(items, func(a, b int) bool { return items[a].used.Before(items[b].used) })
@@ -226,5 +237,8 @@ func (k *chunkCache) tidy() {
 			removed++
 		}
 	}
+	k.mu.Lock()
+	k.total, k.measured = total, true
+	k.mu.Unlock()
 	log.Printf("attachment cache: removed %d old files, %d MB left", removed, total>>20)
 }
