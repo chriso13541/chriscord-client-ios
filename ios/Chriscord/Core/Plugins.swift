@@ -31,21 +31,37 @@ struct PluginCommandSpec: Codable, Hashable {
 }
 
 struct ServerPlugin: Codable, Identifiable, Hashable {
+    /// Whether it has a panel, and what it's called there.
     struct Panel: Codable, Hashable { var title: String? }
+    /// A panel it's showing now, for a channel ("" or nil: everyone).
+    struct ListedPanel: Codable, Hashable {
+        var boardID: String?
+        var panel: PluginPanel?
+        enum CodingKeys: String, CodingKey {
+            case panel
+            case boardID = "board_id"
+        }
+    }
 
     var id: String
     var name: String?
     var description: String?
+    var username: String?
     var connected: Bool?
     var lanes: Bool?
     var lanesOK: Bool?
     var commands: [PluginCommandSpec]?
     var panel: Panel?
+    var panels: [ListedPanel]?
+    /// Its own icon (a data: URL), if it ships one.
+    var icon: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, description, connected, lanes, commands, panel
+        case id, name, description, username, connected, lanes, commands, panel, panels, icon
         case lanesOK = "lanes_ok"
     }
+
+    var running: Bool { connected ?? false }
 
     /// What it's called (its panel's title, else its name).
     var title: String {
@@ -59,7 +75,8 @@ struct ServerPlugin: Codable, Identifiable, Hashable {
 
 struct PluginListResponse: Codable { var plugins: [ServerPlugin] }
 
-/// A plugin event from Go (plugin_reply, plugin_notice, plugins_updated).
+/// A plugin event from Go (plugin_reply, plugin_notice, plugin_panel,
+/// plugins_updated).
 struct PluginEvent: Decodable {
     var type: String
     var plugin: String?
@@ -68,11 +85,121 @@ struct PluginEvent: Decodable {
     var text: String?
     var error: Bool?
     var boardID: String?
+    var panel: PluginPanel?
 
     enum CodingKeys: String, CodingKey {
-        case type, plugin, id, content, text, error
+        case type, plugin, id, content, text, error, panel
         case boardID = "board_id"
     }
+}
+
+// MARK: - Panels
+
+/// A plugin's panel: blocks it describes (the desktop's renderPanelBlocks).
+/// title, text, progress, buttons, input and list; anything else is skipped.
+struct PluginPanel: Codable, Hashable {
+    var blocks: [PanelBlock]?
+
+    enum CodingKeys: String, CodingKey { case blocks }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        blocks = try? c.decodeIfPresent([PanelBlock].self, forKey: .blocks)
+    }
+}
+
+struct PanelBlock: Codable, Hashable {
+    var type: String?
+    var text: String?
+    var sub: String?
+    var link: String?
+    var style: String?
+    // progress
+    var durationMs: Double?
+    var elapsedMs: Double?
+    var running: Bool?
+    var live: Bool?
+    // buttons
+    var buttons: [PanelButton]?
+    // input
+    var action: String?
+    var placeholder: String?
+    var button: String?
+    // list
+    var title: String?
+    var items: [PanelItem]?
+    var empty: String?
+    var more: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, text, sub, link, style, running, live, buttons, action, placeholder, button, title, items, empty, more
+        case durationMs = "duration_ms"
+        case elapsedMs = "elapsed_ms"
+    }
+    // Forgiving: a field of an unexpected type is left out, not the panel.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        func str(_ k: CodingKeys) -> String? { try? c.decodeIfPresent(String.self, forKey: k) }
+        func num(_ k: CodingKeys) -> Double? { try? c.decodeIfPresent(Double.self, forKey: k) }
+        func flag(_ k: CodingKeys) -> Bool? { try? c.decodeIfPresent(Bool.self, forKey: k) }
+        type = str(.type); text = str(.text); sub = str(.sub); link = str(.link); style = str(.style)
+        durationMs = num(.durationMs); elapsedMs = num(.elapsedMs)
+        running = flag(.running); live = flag(.live)
+        buttons = try? c.decodeIfPresent([PanelButton].self, forKey: .buttons)
+        action = str(.action); placeholder = str(.placeholder); button = str(.button)
+        title = str(.title); empty = str(.empty); more = str(.more)
+        items = try? c.decodeIfPresent([PanelItem].self, forKey: .items)
+    }
+}
+
+struct PanelButton: Codable, Hashable {
+    var label: String?
+    var action: String?
+    var value: String?
+    var icon: String?
+    /// primary, danger, or on (a switch that's on)
+    var style: String?
+    var disabled: Bool?
+
+    enum CodingKeys: String, CodingKey { case label, action, value, icon, style, disabled }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        label = try? c.decodeIfPresent(String.self, forKey: .label)
+        action = try? c.decodeIfPresent(String.self, forKey: .action)
+        icon = try? c.decodeIfPresent(String.self, forKey: .icon)
+        style = try? c.decodeIfPresent(String.self, forKey: .style)
+        disabled = try? c.decodeIfPresent(Bool.self, forKey: .disabled)
+        // A value can come as text or a number.
+        if let s = try? c.decodeIfPresent(String.self, forKey: .value) {
+            value = s
+        } else if let n = try? c.decodeIfPresent(Double.self, forKey: .value) {
+            value = n == n.rounded() ? String(Int(n)) : String(n)
+        } else if let b = try? c.decodeIfPresent(Bool.self, forKey: .value) {
+            value = b ? "true" : "false"
+        }
+    }
+}
+
+struct PanelItem: Codable, Hashable {
+    var title: String?
+    var sub: String?
+    var actions: [PanelButton]?
+
+    enum CodingKeys: String, CodingKey { case title, sub, actions }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        title = try? c.decodeIfPresent(String.self, forKey: .title)
+        sub = try? c.decodeIfPresent(String.self, forKey: .sub)
+        actions = try? c.decodeIfPresent([PanelButton].self, forKey: .actions)
+    }
+}
+
+/// A panel as it arrived (for the progress bar's clock).
+struct ShownPanel: Equatable {
+    var panel: PluginPanel
+    var at: Date
 }
 
 /// The answer box above the message box: what you asked a plugin, then
@@ -85,6 +212,8 @@ struct PluginReply: Equatable {
     var pending: Bool
     var error: Bool
     var at = Date()
+    /// Shown in the plugin's panel (asked from there) rather than the box.
+    var inPanel = false
 }
 
 /// What's typed in the message box, read as a plugin command (the desktop's

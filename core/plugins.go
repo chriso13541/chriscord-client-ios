@@ -17,8 +17,12 @@ package chriscord
 //
 //	{"type":"plugin_reply","plugin","id","content","error","board_id"?}
 //	{"type":"plugin_notice","plugin","board_id","id","text","at"}
-//	{"type":"plugin_panel",...}       (panels: not shown on the phone yet)
+//	{"type":"plugin_panel","plugin","board_id"?,"panel"}  its panel for a
+//	                                  channel ("" for everyone); null: gone
 //	{"type":"plugins_updated"}        reload Plugins()
+//
+// A panel (the music player's now playing, its buttons and queue) is a
+// list of blocks the plugin describes: plugins never run code in the app.
 
 import (
 	"crypto/rand"
@@ -70,6 +74,8 @@ type laneClient struct {
 	plugins map[string]lanePlugin
 	lanes   map[string]*appLane // by plugin id
 	bySID   map[string]*appLane
+	// Panels that came on lanes: plugin id → channel ("" everyone) → panel.
+	panels map[string]map[string]json.RawMessage
 	// Which channel each command was sent from (for its answer).
 	asked  map[string]string
 	pinger bool
@@ -88,6 +94,7 @@ func (lc *laneClient) resetLocked() {
 	lc.plugins = map[string]lanePlugin{}
 	lc.lanes = map[string]*appLane{}
 	lc.bySID = map[string]*appLane{}
+	lc.panels = map[string]map[string]json.RawMessage{}
 	lc.asked = map[string]string{}
 }
 
@@ -157,8 +164,6 @@ func (lc *laneClient) listed(data []byte) []byte {
 		seen[p.ID] = true
 		old, had := lc.plugins[p.ID]
 		lc.plugins[p.ID] = p
-		delete(raw, "panels") // not shown here yet, and they can be big
-		delete(raw, "icon")
 		if !p.Lanes {
 			lc.dropLocked(p.ID)
 			continue
@@ -173,6 +178,13 @@ func (lc *laneClient) listed(data []byte) []byte {
 		if p.Connected && lc.lanes[p.ID] == nil {
 			open = append(open, p.ID)
 		}
+		// Its panels come on its lane, not from the server.
+		panels := []map[string]interface{}{}
+		for board, panel := range lc.panels[p.ID] {
+			panels = append(panels, map[string]interface{}{"board_id": board, "panel": panel})
+		}
+		pj, _ := json.Marshal(panels)
+		raw["panels"] = pj
 		raw["lanes_ok"] = json.RawMessage("true")
 	}
 	for id := range lc.plugins {
@@ -211,6 +223,7 @@ func (lc *laneClient) dropLocked(id string) {
 		delete(lc.bySID, l.k.SID)
 	}
 	delete(lc.lanes, id)
+	delete(lc.panels, id)
 }
 
 // ── Remembering which plugins take lanes (no downgrade) ─────────────────────
@@ -516,6 +529,37 @@ func (c *Client) PluginCommand(plugin, command, argsJSON, boardID string) error 
 		"data": args, "board_id": boardID})
 }
 
+// PluginAction sends a click in a plugin's panel (with what was typed in its
+// box, for an input). boardID is the channel the panel is about ("" for one
+// shown to everyone). Its answer arrives as a "plugin" event.
+func (c *Client) PluginAction(plugin, action, value, boardID string) error {
+	if plugin == "" || action == "" {
+		return errors.New("which plugin and action?")
+	}
+	lc := c.lanes
+	if lc.uses(plugin) {
+		id := randomLaneID()
+		lc.mu.Lock()
+		if len(lc.asked) > 500 {
+			lc.asked = map[string]string{}
+		}
+		lc.asked[id] = boardID
+		lc.mu.Unlock()
+		return lc.send(plugin, map[string]interface{}{"t": "action", "id": id, "action": action, "value": value, "board": boardID})
+	}
+	if err := lc.refuseClear(plugin); err != nil {
+		return err
+	}
+	m := map[string]interface{}{"type": "plugin_action", "plugin": plugin, "action": action}
+	if value != "" {
+		m["value"] = value
+	}
+	if boardID != "" {
+		m["board_id"] = boardID
+	}
+	return c.writeJSON(m)
+}
+
 func randomLaneID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
@@ -579,8 +623,12 @@ func (lc *laneClient) incoming(raw []byte) {
 		if time.Since(l.lastAt) > laneResendWithin {
 			resend = nil
 		}
+		boards := lc.panels[l.plugin]
 		lc.dropLocked(l.plugin)
 		lc.mu.Unlock()
+		for b := range boards {
+			lc.emitPanel(l.plugin, b, nil)
+		}
 		go func() {
 			nl, err := lc.lane(l.plugin)
 			if err != nil {
@@ -628,8 +676,40 @@ func (lc *laneClient) incoming(raw []byte) {
 		}
 		lc.emitReply(l.plugin, "", text, v.Error, v.Board)
 	case "panel":
-		// Panels (the plugin's buttons and status) aren't shown on the phone yet.
+		if len(v.Board) > 200 || len(v.Panel) > 64<<10 {
+			return
+		}
+		var panel json.RawMessage
+		if len(v.Panel) > 0 && string(v.Panel) != "null" && v.Panel[0] == '{' {
+			panel = v.Panel
+		}
+		lc.mu.Lock()
+		if lc.lanes[l.plugin] != l {
+			lc.mu.Unlock()
+			return
+		}
+		if lc.panels[l.plugin] == nil {
+			lc.panels[l.plugin] = map[string]json.RawMessage{}
+		}
+		if panel == nil {
+			delete(lc.panels[l.plugin], v.Board)
+		} else {
+			lc.panels[l.plugin][v.Board] = panel
+		}
+		lc.mu.Unlock()
+		lc.emitPanel(l.plugin, v.Board, panel)
 	}
+}
+
+func (lc *laneClient) emitPanel(plugin, board string, panel json.RawMessage) {
+	m := map[string]interface{}{"type": "plugin_panel", "plugin": plugin, "lane": true, "panel": nil}
+	if board != "" {
+		m["board_id"] = board
+	}
+	if panel != nil {
+		m["panel"] = panel
+	}
+	lc.c.emit("plugin", m)
 }
 
 func (lc *laneClient) emitReply(plugin, id, text string, isErr bool, board string) {

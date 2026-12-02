@@ -27,6 +27,7 @@ struct ChatView: View {
     @State private var searchInChannel = false
     /// What's wrong with the plugin command you tried to send.
     @State private var commandError: String?
+    @State private var showingPlugins = false
 
     var body: some View {
         // The composer sits in the list's bottom inset rather than under it
@@ -57,6 +58,15 @@ struct ChatView: View {
                          })
         }
         .fullScreenCover(isPresented: $searching) { SearchView(board: board, inChannel: searchInChannel) }
+        .sheet(isPresented: $showingPlugins) {
+            PluginsSheet { plugin in
+                // Its commands: "/<id> " in the message box, ready to go on.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { // once the sheet's down
+                    draft = "/\(plugin.id) "
+                    composerFocused = true
+                }
+            }
+        }
         .overlay {
             if let target = store.actionTarget {
                 MessageActionsOverlay(
@@ -119,6 +129,11 @@ struct ChatView: View {
             .buttonStyle(ChromePressStyle())
             .accessibilityLabel("#\(board.name), show members")
             Spacer(minLength: 0)
+            if !store.plugins.isEmpty {
+                // The server's plugins, and each one's panel (the desktop's
+                // puzzle piece).
+                CircleButton(icon: "extension", label: "Plugins") { showingPlugins = true }
+            }
             CircleButton(icon: "search", label: "Search") {
                 searchInChannel = false
                 searching = true
@@ -270,7 +285,7 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let reply = store.pluginReply {
+            if let reply = store.pluginReply, !reply.inPanel {
                 PluginReplyView(reply: reply)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }

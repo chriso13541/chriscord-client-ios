@@ -72,6 +72,12 @@ final class ChatStore {
     /// What a plugin answered you (the box above the message box).
     var pluginReply: PluginReply?
     @ObservationIgnored private var pluginReplyHide: Task<Void, Never>?
+    /// Each plugin's panels: plugin id → channel ("" everyone) → panel.
+    var pluginPanels: [String: [String: ShownPanel]] = [:]
+    /// The plugin whose panel is open (its answers show in it).
+    var openPluginPanel: String?
+    /// Where you last asked a plugin something: its panel, or the box.
+    @ObservationIgnored private var lastPluginAsk: (plugin: String, inPanel: Bool, at: Date)?
 
     /// While a chriscord.app sign-in waits for its emailed confirmation.
     var cloudApproval: CloudApproval?
@@ -547,6 +553,37 @@ final class ChatStore {
         guard let json = try? await background({ try goCall { core.c.plugins($0) } }),
               let list = PluginListResponse.decode(json) else { return }
         plugins = list.plugins
+        var panels: [String: [String: ShownPanel]] = [:]
+        for p in list.plugins {
+            var m: [String: ShownPanel] = [:]
+            for x in p.panels ?? [] {
+                if let panel = x.panel { m[x.boardID ?? ""] = ShownPanel(panel: panel, at: Date()) }
+            }
+            panels[p.id] = m
+        }
+        pluginPanels = panels
+    }
+
+    /// The panel to show for a plugin: the one about your call, else one
+    /// about a channel, else the one for everyone (the desktop's panelFor).
+    func panelFor(_ id: String) -> (board: String, shown: ShownPanel)? {
+        guard let m = pluginPanels[id], !m.isEmpty else { return nil }
+        if let v = call.boardID, let x = m[v] { return (v, x) }
+        if let e = m.first(where: { !$0.key.isEmpty }) { return (e.key, e.value) }
+        if let x = m[""] { return ("", x) }
+        return nil
+    }
+
+    /// A button or box in a plugin's panel.
+    func pluginAction(_ plugin: ServerPlugin, action: String, value: String, board: String) async {
+        guard !action.isEmpty else { return }
+        lastPluginAsk = (plugin.id, true, Date())
+        let core = self.core, pid = plugin.id
+        do {
+            try await background { try core.c.pluginAction(pid, action: action, value: value, boardID: board) }
+        } catch {
+            notice = error.localizedDescription
+        }
     }
 
     /// Sends a plugin command typed in the message box, and posts it in the
@@ -569,6 +606,7 @@ final class ChatStore {
         } catch {
             return error.localizedDescription
         }
+        lastPluginAsk = (plugin.id, false, Date())
         showPluginReply(PluginReply(plugin: plugin.id, name: plugin.title, asked: r.summary, text: nil, pending: true, error: false))
         // Posted in the channel too. If that fails the command still went.
         let text = typedToTokens(typed)
@@ -584,14 +622,28 @@ final class ChatStore {
         switch ev.type {
         case "plugins_updated":
             Task { await loadPlugins() }
+        case "plugin_panel":
+            guard let pid = ev.plugin else { return }
+            var m = pluginPanels[pid] ?? [:]
+            let key = ev.boardID ?? ""
+            if let panel = ev.panel { m[key] = ShownPanel(panel: panel, at: Date()) } else { m[key] = nil }
+            pluginPanels[pid] = m
+            // A panel means it's running, whatever the list said.
+            if ev.panel != nil, let i = plugins.firstIndex(where: { $0.id == pid }), !plugins[i].running {
+                plugins[i].connected = true
+            }
         case "plugin_reply", "plugin_notice":
-            // Answers about another channel wait for it.
-            if let b = ev.boardID, !b.isEmpty, b != currentBoard?.id { return }
             guard let pid = ev.plugin else { return }
             let text = ev.content ?? ev.text ?? ""
             guard !text.isEmpty else { return }
             let name = plugins.first { $0.id == pid }?.title ?? pid
+            // Asked from its panel (still open): the answer shows there.
+            let ask = lastPluginAsk.flatMap { $0.plugin == pid && Date().timeIntervalSince($0.at) < 120 ? $0 : nil }
+            let inPanel = ask?.inPanel == true && openPluginPanel == pid
+            // Answers about another channel wait for it.
+            if !inPanel, let b = ev.boardID, !b.isEmpty, b != currentBoard?.id { return }
             var reply = PluginReply(plugin: pid, name: name, asked: nil, text: text, pending: false, error: ev.error ?? false)
+            reply.inPanel = inPanel
             if let cur = pluginReply, cur.plugin == pid, cur.pending { reply.asked = cur.asked }
             showPluginReply(reply)
         default:
@@ -903,6 +955,7 @@ final class ChatStore {
         stickers = [:]
         plugins = []
         pluginReply = nil
+        pluginPanels = [:]
         actionTarget = nil
         members = MembersInfo()
         hoistRoles = [:]

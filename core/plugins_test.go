@@ -193,6 +193,25 @@ func TestPluginCommandOnALane(t *testing.T) {
 		t.Fatalf("reply event: %s", got)
 	}
 
+	// Its panel, on the lane: passed on, and in the list from then on.
+	pn, pdata := k.seal(laneFromPlugin, []byte(`{"t":"panel","board":"","panel":{"blocks":[{"type":"title","text":"Now playing"}]}}`))
+	f.mu.Lock()
+	f.conn.WriteJSON(map[string]interface{}{"type": "plugin_lane", "plugin": "music", "sid": k.SID, "n": pn, "data": pdata})
+	f.mu.Unlock()
+	rec.wait(t, "plugin", func(p string) bool { return strings.Contains(p, "plugin_panel") && strings.Contains(p, "Now playing") })
+	if list, _ := c.Plugins(); !strings.Contains(list, "Now playing") {
+		t.Fatalf("the lane's panel isn't in the list: %s", list)
+	}
+	// A click in it goes on the lane too.
+	if err := c.PluginAction("music", "skip", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	am := f.next(t)
+	aplain, err := k.open(laneToPlugin, uint64(am["n"].(float64)), am["data"].(string))
+	if err != nil || !strings.Contains(string(aplain), `"action":"skip"`) {
+		t.Fatalf("action: %s %v", aplain, err)
+	}
+
 	// A replayed answer is dropped.
 	f.mu.Lock()
 	f.conn.WriteJSON(map[string]interface{}{"type": "plugin_lane", "plugin": "music", "sid": k.SID, "n": n, "data": data})
