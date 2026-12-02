@@ -205,8 +205,19 @@ struct ChatView: View {
                 visible.id = top
                 loadOlderIfNear()
             }
+            // Older messages went in above: put back the message you were
+            // looking at. Without this a fast flick up never reached the top
+            // of the list: each page that went in (instantly, from the kept
+            // history) moved you up into it, which asked for the next, and
+            // so on to the channel's start, with the app lagging all the way.
+            // This also ends the flick there, like reaching the end of a list.
+            .onChange(of: store.olderPrepended) { _, _ in
+                guard let id = visible.id else { return }
+                proxy.scrollTo(id, anchor: .top)
+                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) } // once laid out
+            }
             // A page arrived: if you're still near the top (it was a short
-            // one, or you scrolled fast), keep going.
+            // one), keep going.
             .onChange(of: store.loadingOlder) { _, loading in
                 if !loading { loadOlderIfNear() }
             }
@@ -326,7 +337,9 @@ struct ChatView: View {
     /// (the placeholder's "Try again", or the network coming back, does that).
     private func loadOlderIfNear() {
         guard userScrolled, store.historyLoaded, !store.reachedTop, !store.loadingOlder, !store.olderFailed,
+              Date().timeIntervalSince(visible.lastLoad) > 0.4,
               let id = visible.id, store.messages.prefix(40).contains(where: { $0.id == id }) else { return }
+        visible.lastLoad = Date()
         Task { await store.loadOlder() }
     }
 
@@ -508,6 +521,8 @@ struct ChatView: View {
 /// The oldest message on screen (a box, so changing it doesn't redraw).
 final class VisibleTop {
     var id: String?
+    /// When the last older page was asked for (no more than one per 0.4 s).
+    var lastLoad = Date.distantPast
 }
 
 /// The top of the list while there's more above: a few placeholder
