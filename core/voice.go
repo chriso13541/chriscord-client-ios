@@ -33,6 +33,8 @@ import (
 
 	"github.com/pion/ice/v2"
 	"github.com/pion/interceptor"
+	"github.com/pion/transport/v2"
+	"github.com/pion/transport/v2/stdnet"
 	"github.com/pion/webrtc/v3"
 	"github.com/pion/webrtc/v3/pkg/media"
 )
@@ -305,10 +307,36 @@ func newVoicePeerConnection() (*webrtc.PeerConnection, error) {
 	// No multicast DNS: iOS needs a special entitlement for multicast, and
 	// the server gives real addresses anyway.
 	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	// Big receive buffers on the call's sockets: a screen share's keyframe
+	// arrives as hundreds of packets at once, and iOS's default buffer is
+	// small enough that the burst overflowed it — taking everyone's voice
+	// packets with it (choppy voices while watching a stream).
+	if n, err := stdnet.NewNet(); err == nil {
+		se.SetNet(bigBufferNet{n})
+	}
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(reg), webrtc.WithSettingEngine(se))
 	return api.NewPeerConnection(webrtc.Configuration{
 		ICEServers: []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}},
 	})
+}
+
+// bigBufferNet is the normal network, but every UDP socket it opens gets
+// as big a receive buffer as the system allows (up to 8 MB).
+type bigBufferNet struct{ *stdnet.Net }
+
+func (n bigBufferNet) ListenUDP(network string, laddr *net.UDPAddr) (transport.UDPConn, error) {
+	c, err := n.Net.ListenUDP(network, laddr)
+	if err != nil {
+		return c, err
+	}
+	if u, ok := c.(interface{ SetReadBuffer(int) error }); ok {
+		for _, size := range []int{8 << 20, 4 << 20, 2 << 20, 1 << 20} {
+			if u.SetReadBuffer(size) == nil {
+				break
+			}
+		}
+	}
+	return c, err
 }
 
 func (c *Client) startVoice(board string, others []string, reason string) error {

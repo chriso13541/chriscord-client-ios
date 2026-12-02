@@ -3,10 +3,12 @@ import UIKit
 
 /// Watching someone's screen share, full screen: the picture as big as it
 /// fits, black around it. Tap to show or hide the controls (they hide by
-/// themselves after a few seconds): close, who's sharing, the quality
-/// you want sent, the stream's own volume and mute, and turning sideways.
-/// Turn the phone and it follows. Pinch to zoom in, drag to look around,
-/// double-tap to zoom back out, and swipe down (zoomed out) to close.
+/// themselves after a few seconds): back to the call (still watching),
+/// who's sharing, the quality you want sent, the stream's own volume and
+/// mute, your mic and deafen, turning sideways, and stop watching (the red
+/// button, where the call has its hang-up). Turn the phone and it follows.
+/// Pinch to zoom in, drag to look around, double-tap to zoom back out, and
+/// swipe down (zoomed out) to go back to the call.
 struct StreamViewer: View {
     @Environment(ChatStore.self) private var store
     @State private var controls = true
@@ -73,7 +75,7 @@ struct StreamViewer: View {
         return VStack(spacing: 0) {
             // Top: close, who, quality.
             HStack(spacing: 10) {
-                RoundIcon(icon: "expand_more", label: "Stop watching") { call.stopWatching() }
+                RoundIcon(icon: "expand_more", label: "Back to the call") { call.minimizeStream() }
                 AvatarView(username: user, size: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
@@ -96,8 +98,9 @@ struct StreamViewer: View {
 
             Spacer()
 
-            // Bottom: the stream's volume, and turning sideways.
-            HStack(spacing: 12) {
+            // Bottom: the stream's volume, your mic and deafen, turning
+            // sideways, and stop watching.
+            HStack(spacing: 10) {
                 RoundIcon(icon: a.muted ? "volume_off" : "volume_up", label: a.muted ? "Unmute stream" : "Mute stream") {
                     call.toggleStreamMute(user)
                     scheduleHide()
@@ -106,13 +109,25 @@ struct StreamViewer: View {
                                       set: { call.setStreamVolume(($0 * 20).rounded() / 20, for: user); scheduleHide() }),
                        in: 0...2)
                     .tint(store.palette.accent)
-                    .frame(maxWidth: 260)
+                    .frame(minWidth: 70, maxWidth: 220)
                     .opacity(a.muted ? 0.4 : 1)
-                Text("\(Int((a.volume * 100).rounded()))%")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.8))
-                    .frame(width: 42, alignment: .leading)
+                if sideways {
+                    Text("\(Int((a.volume * 100).rounded()))%")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.8))
+                        .frame(width: 42, alignment: .leading)
+                }
                 Spacer(minLength: 0)
+                RoundIcon(icon: call.muted ? "mic_off" : "mic", label: call.muted ? "Unmute" : "Mute",
+                          alert: call.muted) {
+                    call.toggleMute()
+                    scheduleHide()
+                }
+                RoundIcon(icon: call.deafened ? "headset_off" : "headphones", label: call.deafened ? "Undeafen" : "Deafen",
+                          alert: call.deafened) {
+                    call.toggleDeafen()
+                    scheduleHide()
+                }
                 if UIDevice.current.userInterfaceIdiom == .phone {
                     RoundIcon(icon: sideways ? "fullscreen_exit" : "fullscreen",
                               label: sideways ? "Turn upright" : "Turn sideways") {
@@ -120,6 +135,14 @@ struct StreamViewer: View {
                         scheduleHide()
                     }
                 }
+                Button { call.stopWatching() } label: {
+                    Icon("stop_screen_share", size: 22)
+                        .foregroundStyle(.white)
+                        .frame(width: 48, height: 40)
+                        .background(Color.ccRed, in: Capsule())
+                }
+                .buttonStyle(ChromePressStyle())
+                .accessibilityLabel("Stop watching the stream")
             }
             .padding(.horizontal, 16)
             .padding(.top, 24)
@@ -221,7 +244,8 @@ struct StreamViewer: View {
                 if zoom > 1.01 {
                     panAtStart = pan
                 } else if pullDown > 120 || v.predictedEndTranslation.height > height * 0.5 {
-                    store.call.stopWatching()
+                    store.call.minimizeStream() // back to the call, still watching
+                    pullDown = 0
                 } else {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { pullDown = 0 }
                 }
@@ -233,14 +257,15 @@ struct StreamViewer: View {
 private struct RoundIcon: View {
     let icon: String
     let label: String
+    var alert = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Icon(icon, size: 22)
-                .foregroundStyle(.white)
+                .foregroundStyle(alert ? Color.ccRed : .white)
                 .frame(width: 40, height: 40)
-                .background(.white.opacity(0.18), in: Circle())
+                .background(alert ? Color.ccRed.opacity(0.2) : .white.opacity(0.18), in: Circle())
         }
         .buttonStyle(ChromePressStyle())
         .accessibilityLabel(label)

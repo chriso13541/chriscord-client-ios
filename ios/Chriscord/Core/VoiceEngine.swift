@@ -1,4 +1,5 @@
 import AVFoundation
+import QuartzCore
 import Copus   // libopus, from the swift-opus package (project.yml)
 import RNNoise // noise suppression, Packages/RNNoise (the desktop's)
 import os
@@ -441,12 +442,20 @@ extension VoiceEngine {
 /// its decoder and what's waiting to play, in frames (one sample per
 /// channel). Everything except the decoder (decodeLock) is under the
 /// engine's lock.
+///
+/// The cushion it keeps adapts to the connection, like the desktop's
+/// smooth playback (playout.go): 40 ms to start with, 20 ms more each time
+/// it runs dry while packets are still coming (up to 200 ms more), and
+/// 20 ms less after every 15 s without running dry. A phone on Wi-Fi with a
+/// stream coming in at the same time gets its packets much less evenly
+/// than a desktop on a cable, and a fixed cushion made voices choppy.
 final class RemoteVoice {
     static let maxFrame = 5760     // the longest Opus packet (120 ms)
     static let capacity = 48_000   // 1 s
-    static let target = 48 * 60    // start playing / catch up to: 60 ms
-    static let high = 48 * 120     // over this for 2 s: catch up
-    static let most = 48 * 250     // over this: catch up straight away
+    static let base = 48 * 40      // the least cushion: 40 ms
+    static let step = 48 * 20      // grows and shrinks 20 ms at a time
+    static let maxMargin = 48 * 200
+    static let calm = 48_000 * 15  // 15 s without running dry: shrink
 
     let channels: Int
     let decoder: OpaquePointer
@@ -455,6 +464,9 @@ final class RemoteVoice {
     /// Held back this much more (frames): a screen share's sound waiting
     /// for its picture.
     var extra = 0
+    private var margin = 0          // the adaptive part of the cushion
+    private var sinceDry = 0        // frames played since it last ran dry
+    private var lastWrite = 0.0     // when the last packet arrived (s)
     private var ring: [Float]
     private var head = 0  // next frame to read
     private var count = 0 // frames queued
@@ -473,10 +485,12 @@ final class RemoteVoice {
 
     deinit { opus_decoder_destroy(decoder) }
 
-    private var target: Int { Self.target + extra }
+    /// What it fills up to before playing, and catches up to.
+    private var target: Int { Self.base + margin + extra }
 
     /// n frames from src (interleaved when stereo).
     func write(_ src: [Float], frames n: Int) {
+        lastWrite = CACurrentMediaTime()
         let ch = channels
         for i in 0..<n {
             if count == Self.capacity { head = (head + 1) % Self.capacity; count -= 1 } // full: oldest goes
@@ -484,7 +498,8 @@ final class RemoteVoice {
             for c in 0..<ch { ring[at + c] = src[i * ch + c] }
             count += 1
         }
-        if count > Self.most + extra { skip(to: target) }
+        // A burst after a stall far beyond the cushion: catch up at once.
+        if count > target + 48 * 400 { skip(to: target) }
     }
 
     private func skip(to keep: Int) {
@@ -503,9 +518,9 @@ final class RemoteVoice {
             priming = false
             fade = 240 // 5 ms fade-in: no click as it starts
         }
-        // A backlog that's stayed for 2 s (after a network stall) is
-        // skipped, so it doesn't stay as delay for the rest of the call.
-        if count > Self.high + extra {
+        // More than 150 ms over the cushion for 2 s straight (after a
+        // stall): skipped, so it doesn't stay as delay.
+        if count > target + 48 * 150 {
             highFor += n
             if highFor > 96_000 { skip(to: target); highFor = 0 }
         } else {
@@ -523,7 +538,20 @@ final class RemoteVoice {
         }
         head = (head + take) % Self.capacity
         count -= take
-        if take < n { priming = true } // ran dry: wait for a cushion again
+        sinceDry += take
+        if take < n {
+            // Ran dry. If packets were still arriving a moment ago it was the
+            // network being uneven (not them muting or leaving): keep a
+            // bigger cushion from now on.
+            if CACurrentMediaTime() - lastWrite < 0.3 {
+                margin = min(Self.maxMargin, margin + Self.step)
+            }
+            sinceDry = 0
+            priming = true // wait for a cushion again
+        } else if sinceDry > Self.calm, margin > 0 {
+            margin -= Self.step
+            sinceDry = 0
+        }
         return take > 0
     }
 }

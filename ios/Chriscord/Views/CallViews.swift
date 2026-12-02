@@ -171,8 +171,10 @@ struct CallOverlay: View {
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.presented)
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.inCall)
         // Watching someone's screen share: full screen (StreamViewer.swift).
-        .fullScreenCover(isPresented: Binding(get: { call.watching != nil },
-                                              set: { if !$0 { call.stopWatching() } })) {
+        // Shrinking it keeps watching; the stream's tile in the call shows
+        // the picture, and the red button there stops watching.
+        .fullScreenCover(isPresented: Binding(get: { call.watching != nil && call.streamPresented },
+                                              set: { if !$0 { call.streamPresented = false } })) {
             StreamViewer()
         }
         // Holding someone (their tile, or their row in the drawer).
@@ -395,10 +397,29 @@ private struct StreamTile: View {
     var body: some View {
         let call = store.call
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let live = call.watching == user && !call.streamPresented
         Button { call.watch(user) } label: {
             ZStack {
                 shape.fill(RadialGradient(colors: [Color(hex: "#232a36"), Color(hex: "#0b0d11")],
                                           center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: side * 0.8))
+                if live {
+                    // Still watching, shrunk: the picture itself. Tap for
+                    // full screen again.
+                    StreamVideoView(video: call.streamVideo)
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Text("\(store.displayName(user))'s stream")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+                            Spacer()
+                        }
+                    }
+                    .padding(8)
+                } else {
                 VStack(spacing: 8) {
                     Icon("screen_share", size: 30).foregroundStyle(.white.opacity(0.85))
                     Text("\(store.displayName(user))'s stream")
@@ -412,6 +433,7 @@ private struct StreamTile: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .background(store.palette.accent, in: RoundedRectangle(cornerRadius: 6))
+                }
                 }
                 VStack {
                     HStack { LivePill(); Spacer() }
@@ -529,7 +551,15 @@ struct CallControls: View {
                 ControlButton(icon: call.encryption.active ? "verified_user" : "lock",
                               label: "Encryption", style: .normal, action: onEncryption)
                 Spacer(minLength: 0)
-                ControlButton(icon: "call_end", label: "Leave the call", style: .hangUp) { call.leave() }
+                // Watching a stream, the red button stops watching; with none,
+                // it leaves the call.
+                if call.watching != nil {
+                    ControlButton(icon: "stop_screen_share", label: "Stop watching the stream", style: .hangUp) {
+                        call.stopWatching()
+                    }
+                } else {
+                    ControlButton(icon: "call_end", label: "Leave the call", style: .hangUp) { call.leave() }
+                }
             }
         }
         .padding(.top, 10)

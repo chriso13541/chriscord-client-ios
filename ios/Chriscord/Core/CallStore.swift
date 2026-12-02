@@ -110,8 +110,8 @@ final class StreamSinkBridge: NSObject, ChriscordStreamSinkProtocol, @unchecked 
         var apply: Double?
         if packets % 25 == 0, let v = videoLag, let a = audioLag {
             // The picture shows as soon as it's decoded (~10 ms); the sound
-            // already waits 60 ms in its queue.
-            let want = max(0, min(400, (v + 10) - (a + 60)))
+            // already waits at least 40 ms in its queue.
+            let want = max(0, min(400, (v + 10) - (a + 40)))
             if abs(want - delay) > 15 { delay = want; apply = want }
         }
         lock.unlock()
@@ -158,6 +158,9 @@ final class CallStore {
 
     /// Whose screen share this phone is watching (nil: nobody's).
     var watching: String?
+    /// The stream's full screen (false: shrunk back to the call, still
+    /// watching — its tile shows the picture).
+    var streamPresented = false
     /// Its picture's size, once the first frame's shown (nil: waiting).
     var streamSize: CGSize?
     var streamQuality = StreamQuality(rawValue: UserDefaults.standard.string(forKey: "streamQuality") ?? "") ?? .source
@@ -255,14 +258,21 @@ final class CallStore {
     /// Starts watching someone's screen share (one at a time on the phone).
     func watch(_ user: String) {
         guard inCall, user != me else { return }
-        if watching == user { return }
+        if watching == user { streamPresented = true; return }
         if let old = watching { stopWatching(old, tellServer: true) }
         watching = user
+        streamPresented = true
         streamSize = nil
         streamVideo.reset()
         streamSink.watch(user)
         engine.setVolume(Float(streamAudio(user).muted ? 0 : streamAudio(user).volume), for: "screen:" + user)
         sendWatch(user, true)
+    }
+
+    /// Back to the call screen from the stream's full screen, still watching.
+    func minimizeStream() {
+        streamPresented = false
+        presented = true
     }
 
     /// Stops watching (closing the viewer, or the share ended).
@@ -278,6 +288,7 @@ final class CallStore {
         if watching == user {
             watching = nil
             streamSize = nil
+            streamPresented = false
         }
         if tellServer, inCall { sendWatch(user, false) }
     }
