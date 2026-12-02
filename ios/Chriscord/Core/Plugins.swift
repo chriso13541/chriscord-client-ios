@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 // Server plugins (the Go core's plugins.go): their commands, typed in the
 // message box like the desktop's — "/music play lofi" — with suggestions
@@ -220,6 +221,10 @@ struct PluginReply: Equatable {
 /// parsePluginCommand): "/<plugin> <command> <arguments>". The arguments go
 /// in order, one word each, the last text one taking the rest of the line.
 struct ParsedPluginCommand {
+    /// A command's colour (the desktop's .pc-cmd); the plugin's name is in
+    /// the accent colour.
+    static let commandGreen = Color(red: 0x6f / 255, green: 0xd3 / 255, blue: 0xa0 / 255)
+
     var ns: String            // the plugin's name as typed
     var plugin: ServerPlugin?
     var nsDone: Bool          // a space after its name
@@ -317,6 +322,27 @@ struct ParsedPluginCommand {
         if p < chars.count { r.bad.append("/\(r.ns) \(cmd.name) doesn’t take that much") }
         if r.argIndex < 0, !args.isEmpty { r.argIndex = 0; r.argStart = chars.count }
         return r
+    }
+
+    /// A sent message that's a plugin command ("/music play …", as posted
+    /// from the message box): its plugin and command as typed, and the rest.
+    /// Only for a command the plugin really has (the desktop's
+    /// renderMessageText).
+    static func sentCommand(_ text: String, plugins: [ServerPlugin]) -> (ns: String, cmd: String, rest: String)? {
+        guard text.first == "/" else { return nil }
+        let chars = Array(text)
+        var i = 1
+        while i < chars.count, chars[i].isASCII, chars[i].isLetter || chars[i].isNumber || chars[i] == "-" { i += 1 }
+        guard i > 1, i < chars.count, chars[i].isWhitespace else { return nil }
+        var j = i
+        while j < chars.count, chars[j].isWhitespace { j += 1 }
+        var k = j
+        while k < chars.count, chars[k].isASCII, chars[k].isLetter || chars[k].isNumber || chars[k] == "_" || chars[k] == "-" { k += 1 }
+        guard k > j, k == chars.count || chars[k].isWhitespace else { return nil }
+        let ns = String(chars[1..<i]), cmd = String(chars[j..<k])
+        guard let plugin = plugins.first(where: { $0.id == ns.lowercased() }),
+              plugin.commandList.contains(where: { $0.name == cmd.lowercased() }) else { return nil }
+        return (ns, cmd, String(chars[k...]))
     }
 
     /// The argument being typed.

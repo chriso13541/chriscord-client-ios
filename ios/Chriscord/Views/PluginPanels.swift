@@ -92,7 +92,7 @@ struct PluginsSheet: View {
                 }
                 HStack(spacing: 4) {
                     if !plugin.commandList.isEmpty {
-                        Text("/\(plugin.id)").font(.caption.monospaced()).foregroundStyle(Color(hex: "#d16ad8"))
+                        Text("/\(plugin.id)").font(.caption.monospaced()).foregroundStyle(store.palette.accent)
                     }
                     if let d = plugin.description, !d.isEmpty {
                         Text(d).font(.caption).foregroundStyle(p.textMuted).lineLimit(2)
@@ -173,7 +173,7 @@ struct PluginCard: View {
                     Button { startCommand(plugin) } label: {
                         HStack(spacing: 4) {
                             Text("Or type")
-                            Text("/\(plugin.id)").font(.footnote.monospaced()).foregroundStyle(Color(hex: "#d16ad8"))
+                            Text("/\(plugin.id)").font(.footnote.monospaced()).foregroundStyle(store.palette.accent)
                             Text("in a channel for its commands.")
                         }
                         .font(.footnote)

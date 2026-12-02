@@ -157,15 +157,17 @@ struct PluginSuggestView: View {
 
     // MARK: Pieces
 
-    private var nsColor: Color { Color(hex: "#d16ad8") }
+    /// As on the desktop: the plugin in the accent colour, the command green,
+    /// the arguments in the ordinary text colour.
+    private var nsColor: Color { store.palette.accent }
     private var slash: Text { Text("/").foregroundStyle(store.palette.textMuted) }
 
     private func signature(_ cmd: PluginCommandSpec, on: Int) -> some View {
-        var t = slash + Text(parsed.ns).foregroundStyle(nsColor) + Text(" ") + Text(cmd.name).foregroundStyle(Color.ccGreen)
+        var t = slash + Text(parsed.ns).foregroundStyle(nsColor) + Text(" ") + Text(cmd.name).foregroundStyle(ParsedPluginCommand.commandGreen)
         for (i, a) in cmd.arguments.enumerated() {
             let label = a.isRequired ? "<\(a.name)>" : "[\(a.name)]"
             t = t + Text(" ") + Text(label)
-                .foregroundStyle(i == on ? store.palette.textStrong : store.palette.textMuted)
+                .foregroundStyle(i == on ? store.palette.textStrong : store.palette.text)
                 .fontWeight(i == on ? .bold : .regular)
         }
         return t.lineLimit(2)

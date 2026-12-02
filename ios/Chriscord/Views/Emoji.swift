@@ -234,9 +234,15 @@ struct MessageContentView: View {
 
     private func textView(_ parts: [ContentPart]) -> Text {
         var t = Text("")
-        for p in parts {
+        for (n, p) in parts.enumerated() {
             switch p {
             case .text(let s):
+                // A plugin command ("/music play …"): coloured as it was typed.
+                if n == 0, let c = ParsedPluginCommand.sentCommand(s, plugins: store.plugins) {
+                    t = t + commandText(ns: c.ns, cmd: c.cmd)
+                    if !c.rest.isEmpty { t = t + Text(MessageRow.markdown(c.rest)) }
+                    continue
+                }
                 t = t + Text(MessageRow.markdown(s))
             case .emoji(let n, let id):
                 if let img = EmojiImages.shared.inlineImage(id, height: 22) {
@@ -249,6 +255,22 @@ struct MessageContentView: View {
         }
         if edited { t = t + Text("  (edited)").font(.caption2).foregroundColor(store.palette.textMuted) }
         return t
+    }
+
+    /// "/plugin command", as the desktop shows it in a message: the slash
+    /// muted, the plugin in the accent colour on a faint wash of it, the
+    /// command green; monospaced, a touch smaller.
+    private func commandText(ns: String, cmd: String) -> Text {
+        let p = store.palette
+        let font = Font.system(.callout, design: .monospaced)
+        var name = AttributedString(ns)
+        name.foregroundColor = p.accent
+        name.backgroundColor = p.accent.opacity(0.18)
+        name.font = font
+        return Text("/").font(font).foregroundColor(p.textMuted)
+            + Text(name)
+            + Text(" ").font(font)
+            + Text(cmd).font(font).foregroundColor(ParsedPluginCommand.commandGreen)
     }
 
     private func loadEmoji(_ parts: [ContentPart]) async {

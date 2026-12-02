@@ -349,7 +349,7 @@ struct ChatView: View {
                     .overlay {
                         // A command: outlined, like the desktop's box.
                         if command != nil {
-                            RoundedRectangle(cornerRadius: 20).strokeBorder(Color(hex: "#d16ad8").opacity(0.7), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 20).strokeBorder(store.palette.accent.opacity(0.7), lineWidth: 1)
                         }
                     }
                     .onChange(of: draft) { _, new in
