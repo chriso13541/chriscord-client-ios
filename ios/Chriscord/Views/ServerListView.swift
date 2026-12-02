@@ -313,9 +313,8 @@ struct AccountSheet: View {
 
     /// Storage & Data's row: what's kept now.
     private var storageDetail: String {
-        let total = store.data.historyBytes + store.data.mediaBytes
-        let used = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
-        return "Kept history and media · \(used) used · what loads on mobile data"
+        let used = ByteCountFormatter.string(fromByteCount: store.data.historyBytes, countStyle: .file)
+        return "Kept message history · \(used) used · what loads on mobile data"
     }
 
     private var divider: some View {

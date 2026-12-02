@@ -86,10 +86,8 @@ type Client struct {
 	wsSeen  atomic.Int64
 	probing atomic.Bool
 
-	// Encrypted chunks of attachments already fetched (chunkcache.go), and
-	// channels' message history (historycache.go).
-	chunks chunkCache
-	hist   historyCache
+	// Channels' message history, kept on the phone (historycache.go).
+	hist historyCache
 
 	// Calls (voice.go): the connection, its encryption (voice_crypto.go)
 	// and the signed member list that decides who gets our call keys

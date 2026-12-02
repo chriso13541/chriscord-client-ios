@@ -1,8 +1,9 @@
 import Foundation
 import Observation
 
-/// Settings → Storage & Data: what's kept on the iPhone, and what's loaded
-/// without asking on mobile data. Kept in UserDefaults (this iPhone only).
+/// Settings → Storage & Data: message history kept on the iPhone, and what's
+/// loaded without asking on mobile data. (Pictures, videos and files aren't
+/// kept: they can be any size.) Kept in UserDefaults (this iPhone only).
 ///
 /// The rules (`Policy`), from the network NetworkMonitor reports:
 ///
@@ -18,7 +19,7 @@ import Observation
 /// - **Low Data Mode** (iOS's, on Wi-Fi or mobile data): only what you open
 ///   loads; nothing's fetched ahead or checked again.
 ///
-/// Anything already on the iPhone shows whatever the network.
+/// Anything already open this run of the app shows whatever the network.
 @MainActor
 @Observable
 final class DataSettings {
@@ -28,19 +29,15 @@ final class DataSettings {
     var keepHistory: Bool { didSet { save(keepHistory, "keepHistory") } }
     /// How much the kept history may take (MB).
     var historyLimitMB: Int { didSet { save(historyLimitMB, "historyLimitMB") } }
-    /// How much kept attachments may take (MB).
-    var mediaLimitMB: Int { didSet { save(mediaLimitMB, "mediaLimitMB") } }
     /// On mobile data: load video frames and text/PDF previews by themselves.
     var cellularPreviews: Bool { didSet { save(cellularPreviews, "cellularPreviews") } }
     /// On mobile data: fetch older messages ahead while scrolling up.
     var cellularPreload: Bool { didSet { save(cellularPreload, "cellularPreload") } }
 
-    /// How much space each takes now (bytes), from `refreshUsage`.
+    /// How much space kept history takes now (bytes), from refreshCacheUsage.
     var historyBytes: Int64 = 0
-    var mediaBytes: Int64 = 0
 
     static let historyChoices = [50, 100, 250, 500]
-    static let mediaChoices = [512, 1024, 2048, 5120, 10240]
 
     /// Something changed that the Go core's told about (ChatStore.applyDataPolicy).
     @ObservationIgnored var onChange: (() -> Void)?
@@ -49,7 +46,6 @@ final class DataSettings {
         let d = UserDefaults.standard
         keepHistory = d.object(forKey: "keepHistory") as? Bool ?? true
         historyLimitMB = d.object(forKey: "historyLimitMB") as? Int ?? 100
-        mediaLimitMB = d.object(forKey: "mediaLimitMB") as? Int ?? 2048
         cellularPreviews = d.object(forKey: "cellularPreviews") as? Bool ?? false
         cellularPreload = d.object(forKey: "cellularPreload") as? Bool ?? true
     }

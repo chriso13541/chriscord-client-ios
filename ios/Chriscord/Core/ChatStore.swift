@@ -181,8 +181,7 @@ final class ChatStore {
     let network = NetworkMonitor()
     /// Settings → Storage & Data: what's kept, and what loads on mobile data.
     let data = DataSettings()
-    /// Where attachments' encrypted chunks and message history are kept.
-    @ObservationIgnored private let chunkDir: String
+    /// Where message history is kept.
     @ObservationIgnored private let historyDir: String
     /// Lost the server connection and getting it back (the banner).
     var reconnecting = false
@@ -198,7 +197,6 @@ final class ChatStore {
 
     init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        chunkDir = caches.appendingPathComponent("chunks", isDirectory: true).path
         historyDir = caches.appendingPathComponent("history", isDirectory: true).path
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("chriscord", isDirectory: true)
@@ -207,11 +205,11 @@ final class ChatStore {
         bridge.store = self
         core.c.setHandler(bridge)
         call.chat = self
-        // Attachments' chunks, still encrypted, kept once fetched: what's
-        // been loaded opens again without the network (core/chunkcache.go).
-        // Message history the same way (core/historycache.go).
-        core.c.setCacheDir(chunkDir, limitMB: data.mediaLimitMB / 2)
+        // Message history is kept on the phone (core/historycache.go).
+        // Attachments aren't: they can be any size. Opened ones live in a
+        // small scratch folder for this run of the app only (openDir).
         core.c.setHistoryCacheDir(historyDir)
+        Self.clearOpenFiles()
         network.onChange = { [weak self] iface, cameBack in self?.networkChanged(iface, cameBack: cameBack) }
         data.onChange = { [weak self] in self?.applyDataPolicy() }
         network.onReady = { [weak self] in self?.applyDataPolicy() }
@@ -224,41 +222,61 @@ final class ChatStore {
     /// What to load by itself on the network the phone's on now.
     var dataPolicy: DataSettings.Policy { data.policy(network) }
 
-    /// Tells the Go core how to keep history and attachments, from the
-    /// settings and the network (again whenever either changes).
+    /// Tells the Go core how to keep history, from the settings and the
+    /// network (again whenever either changes).
     func applyDataPolicy() {
         let p = data.policy(network)
-        let core = self.core, keep = data.keepHistory, hl = data.historyLimitMB, ml = data.mediaLimitMB, chunks = chunkDir
+        let core = self.core, keep = data.keepHistory, hl = data.historyLimitMB
         Task.detached {
             core.c.setHistoryPolicy(keep, limitMB: hl, prefetchPages: p.prefetchPages, revalidateSecs: p.revalidateSecs)
-            // Half the media limit for videos' chunks (Go), half for the
-            // opened pictures and files (tidyFiles).
-            core.c.setCacheDir(chunks, limitMB: ml / 2)
-        }
-        scheduleFilesTidy()
-    }
-
-    // MARK: Opened pictures and files (Caches/files)
-
-    @ObservationIgnored private var filesTidy: Task<Void, Never>?
-
-    /// Keeps Caches/files (pictures and files as opened, one folder each)
-    /// under half the media limit, losing what was used longest ago first.
-    /// Runs a little after the last download, never during a burst of them.
-    private func scheduleFilesTidy() {
-        filesTidy?.cancel()
-        let limit = Int64(data.mediaLimitMB / 2) << 20
-        filesTidy = Task {
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
-            guard !Task.isCancelled else { return }
-            await Task.detached(priority: .background) { Self.tidyFiles(limit: limit) }.value
         }
     }
 
-    nonisolated private static func tidyFiles(limit: Int64) {
+    // MARK: Opened pictures and files (scratch, not a cache)
+
+    /// Attachments aren't kept on the phone: they can be any size. A
+    /// picture or file that's opened (to show it, Quick Look, share or
+    /// save) is written here, decrypted, and only for as long as this run
+    /// of the app — the folder's emptied at launch, and kept under
+    /// `openLimit` meanwhile, losing what was used longest ago (anything
+    /// bigger than that on its own goes as soon as something else is opened).
+    /// Videos stream and are never written at all.
+    nonisolated private static var openDir: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("open", isDirectory: true)
+    }
+
+    nonisolated private static let openLimit: Int64 = 200 << 20
+
+    /// Empties the scratch folder, and anything earlier versions kept in
+    /// Caches (pictures, and videos' encrypted chunks). The folders are
+    /// moved aside at once (so nothing new lands in them) and deleted in
+    /// the background (there may be a lot in them).
+    nonisolated private static func clearOpenFiles() {
+        let fm = FileManager.default
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let trash = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("trash-\(UUID().uuidString)", isDirectory: true)
+        try? fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        for (i, dir) in [openDir, caches.appendingPathComponent("files", isDirectory: true),
+                         caches.appendingPathComponent("chunks", isDirectory: true)].enumerated() {
+            try? fm.moveItem(at: dir, to: trash.appendingPathComponent("\(i)"))
+        }
+        DispatchQueue.global(qos: .background).async {
+            // This one, and any an earlier launch didn't finish.
+            let tmp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            for f in (try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? []
+            where f.lastPathComponent.hasPrefix("trash-") {
+                try? fm.removeItem(at: f)
+            }
+        }
+    }
+
+    /// Keeps the scratch folder under openLimit, except for `keeping` (just opened).
+    nonisolated private static func trimOpenFiles(keeping: URL) {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey]
-        guard let folders = try? fm.contentsOfDirectory(at: filesDir, includingPropertiesForKeys: keys) else { return }
+        guard let folders = try? fm.contentsOfDirectory(at: openDir, includingPropertiesForKeys: keys) else { return }
         var items: [(url: URL, size: Int64, used: Date)] = []
         var total: Int64 = 0
         for f in folders {
@@ -267,57 +285,34 @@ final class ChatStore {
             items.append((f, size, used))
             total += size
         }
-        guard total > limit else { return }
-        let keep = limit / 5 * 4
-        for item in items.sorted(by: { $0.used < $1.used }) where total > keep {
+        guard total > openLimit else { return }
+        for item in items.sorted(by: { $0.used < $1.used }) where total > openLimit {
+            if item.url.standardizedFileURL == keeping.standardizedFileURL { continue }
             if (try? fm.removeItem(at: item.url)) != nil { total -= item.size }
         }
     }
 
-    /// Whether all of an attachment's on the iPhone already (so showing it
-    /// costs no data).
-    /// chunks: also count it if every encrypted chunk is kept (something
-    /// that was streamed). That's a file check per 64 KB, so only for small
-    /// files (text previews); pictures are kept as opened files anyway.
-    func isOnPhone(_ att: Attachment, chunks: Bool = false) -> Bool {
+    /// Whether an attachment's already open in the scratch folder (so
+    /// showing it again costs no data).
+    func isOnPhone(_ att: Attachment) -> Bool {
         guard let id = att.id, !id.isEmpty else { return false }
-        if FileManager.default.fileExists(atPath: cachedFileURL(for: att, id: id).path) { return true }
-        return chunks && core.c.attachmentCached(id)
+        return FileManager.default.fileExists(atPath: cachedFileURL(for: att, id: id).path)
     }
 
-    /// How much space kept history and attachments take now.
+    /// How much space kept history takes now.
     func refreshCacheUsage() async {
         let core = self.core
-        let filesDir = Self.filesDir
-        let (h, m) = await Task.detached { () -> (Int64, Int64) in
-            struct Usage: Decodable { var history: Int64; var media: Int64 }
-            let u = Usage.decode(core.c.cacheUsage()) ?? Usage(history: 0, media: 0)
-            return (u.history, u.media + Self.folderSize(filesDir))
+        let h = await Task.detached { () -> Int64 in
+            struct Usage: Decodable { var history: Int64 }
+            return Usage.decode(core.c.cacheUsage())?.history ?? 0
         }.value
         data.historyBytes = h
-        data.mediaBytes = m
     }
 
     func clearHistoryCache() async {
         let core = self.core
         await Task.detached { core.c.clearHistoryCache() }.value
         await refreshCacheUsage()
-    }
-
-    /// Kept attachments: the encrypted chunks, and the opened copies of
-    /// pictures and files (Caches/files).
-    func clearMediaCache() async {
-        let core = self.core, filesDir = Self.filesDir
-        await Task.detached {
-            core.c.clearAttachmentCache()
-            try? FileManager.default.removeItem(at: filesDir)
-        }.value
-        await refreshCacheUsage()
-    }
-
-    nonisolated private static var filesDir: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("files", isDirectory: true)
     }
 
     nonisolated private static func folderSize(_ url: URL) -> Int64 {
@@ -330,7 +325,7 @@ final class ChatStore {
     }
 
     private func cachedFileURL(for att: Attachment, id: String) -> URL {
-        Self.filesDir
+        Self.openDir
             .appendingPathComponent(ChatStore.safeName(id), isDirectory: true)
             .appendingPathComponent(ChatStore.safeName(att.name.isEmpty ? "file" : att.name))
     }
@@ -422,7 +417,7 @@ final class ChatStore {
         resumeTried = false
         wantConnected = false
         Keychain.deleteSeed()
-        core.c.clearAttachmentCache()
+        Self.clearOpenFiles()
         core.c.forgetAccount()
         resetServerState()
         connectedDomain = nil
@@ -1377,8 +1372,11 @@ final class ChatStore {
             return dest
         }
         fileTasks[id] = t
-        defer { fileTasks[id] = nil; scheduleFilesTidy() }
-        return try await t.value
+        defer { fileTasks[id] = nil }
+        let url = try await t.value
+        let folder = url.deletingLastPathComponent()
+        Task.detached(priority: .background) { Self.trimOpenFiles(keeping: folder) }
+        return url
     }
 
     nonisolated static func safeName(_ s: String) -> String {

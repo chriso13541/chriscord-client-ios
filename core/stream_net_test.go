@@ -1,12 +1,11 @@
 package chriscord
 
-// Attachments over a network that comes and goes (stream.go, chunkcache.go).
+// Attachments over a network that comes and goes (stream.go).
 
 import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -75,99 +74,6 @@ func TestDownloadSurvivesBrokenConnections(t *testing.T) {
 		t.Fatal("bytes differ")
 	}
 	t.Logf("%d requests", reqs.Load())
-}
-
-// A video played once plays again with the server unreachable (Wi-Fi to
-// no signal), from the chunks kept on the phone.
-func TestStreamFromCacheOffline(t *testing.T) {
-	plain, blob, key := sealed(t, fileChunk*7+5)
-	var reqs atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqs.Add(1)
-		http.ServeContent(w, r, "x", time.Time{}, bytes.NewReader(blob))
-	}))
-	c := NewClient("")
-	c.SetCacheDir(t.TempDir(), 0)
-	c.domain, c.token = srv.URL, "tok"
-	id := c.registerFile(fileMeta{URL: "/api/files/v.e2ee", Name: "v.mp4", Mime: "video/mp4", Size: int64(len(plain)), Key: base64.StdEncoding.EncodeToString(key)})
-	u, _ := c.StreamURL(id)
-	get := func(rng string) (int, []byte) {
-		req, _ := http.NewRequest("GET", u, nil)
-		req.Header.Set("Range", rng)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return 0, nil
-		}
-		defer resp.Body.Close()
-		b, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return -1, b
-		}
-		return resp.StatusCode, b
-	}
-	if code, b := get("bytes=0-"); code != 206 || !bytes.Equal(b, plain) {
-		t.Fatalf("online: %d", code)
-	}
-	before := reqs.Load()
-	srv.Close()
-	for _, r := range []struct {
-		rng      string
-		from, to int
-	}{
-		{"bytes=0-", 0, len(plain) - 1},
-		{"bytes=100000-300000", 100000, 300000},
-		{"bytes=-10", len(plain) - 10, len(plain) - 1},
-	} {
-		if code, b := get(r.rng); code != 206 || !bytes.Equal(b, plain[r.from:r.to+1]) {
-			t.Fatalf("offline %s: %d, %d bytes", r.rng, code, len(b))
-		}
-	}
-	if reqs.Load() != before {
-		t.Fatal("fetched again")
-	}
-}
-
-// Only the chunks not on the phone are fetched.
-func TestCacheFetchesOnlyWhatsMissing(t *testing.T) {
-	plain, blob, key := sealed(t, fileChunk*10)
-	var ranges []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ranges = append(ranges, r.Header.Get("Range"))
-		http.ServeContent(w, r, "x", time.Time{}, bytes.NewReader(blob))
-	}))
-	defer srv.Close()
-	c := NewClient("")
-	c.SetCacheDir(t.TempDir(), 0)
-	c.domain, c.token = srv.URL, "tok"
-	e := fileEntry{url: "/api/files/p.e2ee", size: int64(len(plain))}
-	e.aead, _ = chacha20poly1305.New(key)
-	var b bytes.Buffer
-	if err := c.copyPlain(t.Context(), &b, e, 2*fileChunk, 4*fileChunk-1); err != nil { // chunks 2–3
-		t.Fatal(err)
-	}
-	b.Reset()
-	ranges = nil
-	if err := c.copyPlain(t.Context(), &b, e, 0, int64(len(plain))-1); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(b.Bytes(), plain) {
-		t.Fatal("bytes differ")
-	}
-	stride := fileChunk + 16
-	want := []string{
-		fmt.Sprintf("bytes=%d-%d", 8, 8+2*stride-1),           // chunks 0–1
-		fmt.Sprintf("bytes=%d-%d", 8+4*stride, 8+10*stride-1), // chunks 4–9
-	}
-	if fmt.Sprint(ranges) != fmt.Sprint(want) {
-		t.Fatalf("fetched %v, want %v", ranges, want)
-	}
-	// A damaged chunk on disk is thrown away and fetched again.
-	key2 := c.cacheKey(e.url)
-	os.WriteFile(c.chunks.path(key2, 5), bytes.Repeat([]byte{1}, stride), 0600)
-	b.Reset()
-	if err := c.copyPlain(t.Context(), &b, e, 0, int64(len(plain))-1); err != nil || !bytes.Equal(b.Bytes(), plain) {
-		t.Fatalf("damaged chunk: %v", err)
-	}
 }
 
 // A server that stops sending mid-file doesn't hang the download: the
@@ -247,26 +153,5 @@ func TestNetworkChangeWakesRetry(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("still waiting")
-	}
-}
-
-// A whole download (a picture) isn't kept as chunks as well: the app keeps
-// the file, and keeping both wrote every picture twice.
-func TestSaveFileKeepsNoChunks(t *testing.T) {
-	plain, blob, key := sealed(t, fileChunk*3+7)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.ServeContent(w, r, "x", time.Time{}, bytes.NewReader(blob))
-	}))
-	defer srv.Close()
-	c := NewClient("")
-	dir := t.TempDir()
-	c.SetCacheDir(dir, 0)
-	c.domain, c.token = srv.URL, "tok"
-	id := c.registerFile(fileMeta{URL: "/api/files/p.e2ee", Name: "p.jpg", Size: int64(len(plain)), Key: base64.StdEncoding.EncodeToString(key)})
-	if err := c.SaveFile(id, filepath.Join(t.TempDir(), "p.jpg")); err != nil {
-		t.Fatal(err)
-	}
-	if n := dirSize(dir); n != 0 {
-		t.Fatalf("%d bytes of chunks kept", n)
 	}
 }

@@ -197,33 +197,14 @@ func (c *Client) FlushCaches() {
 	c.hist.flush()
 }
 
-// CacheUsage is how much space history and attachments take, as JSON
-// {"history": bytes, "media": bytes}.
+// CacheUsage is how much space kept history takes, as JSON
+// {"history": bytes}. (Attachments aren't kept: they can be any size.)
 func (c *Client) CacheUsage() string {
 	c.hist.mu.Lock()
 	hroot := c.hist.root
 	c.hist.mu.Unlock()
-	c.chunks.mu.Lock()
-	mroot := c.chunks.dir
-	c.chunks.mu.Unlock()
-	b, _ := json.Marshal(map[string]int64{"history": dirSize(hroot), "media": dirSize(mroot)})
+	b, _ := json.Marshal(map[string]int64{"history": dirSize(hroot)})
 	return string(b)
-}
-
-// AttachmentCached: whether all of an attachment is on the phone already
-// (so opening it costs no data).
-func (c *Client) AttachmentCached(id string) bool {
-	e, ok := c.files.get(id)
-	if !ok || e.aead == nil || e.size < 0 {
-		return false
-	}
-	key := c.cacheKey(e.url)
-	for i := int64(0); i < fileChunks(e.size); i++ {
-		if !c.chunks.has(key, i) {
-			return false
-		}
-	}
-	return true
 }
 
 // OlderPage is the page of messages before beforeID, as JSON

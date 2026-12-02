@@ -1,13 +1,12 @@
 import SwiftUI
 
-// Settings → Storage & Data: what's kept on this iPhone (message history,
-// attachments) and what loads by itself on mobile data. DataSettings.swift
-// has the rules; core/historycache.go and core/chunkcache.go do the keeping.
+// Settings → Storage & Data: message history kept on this iPhone, and what
+// loads by itself on mobile data. DataSettings.swift has the rules;
+// core/historycache.go does the keeping. Attachments aren't kept.
 
 struct StorageSettingsPage: View {
     @Environment(ChatStore.self) private var store
     @State private var confirmHistory = false
-    @State private var confirmMedia = false
     @State private var clearing = false
 
     var body: some View {
@@ -20,7 +19,7 @@ struct StorageSettingsPage: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top, spacing: 10) {
                         Icon("image", size: 20).foregroundStyle(p.accent)
-                        Text("Pictures show as a card with their size, and load when you tap them. Ones you’ve already loaded show straight away.")
+                        Text("Pictures show as a card with their size, and load when you tap them. Ones already opened since the app started show straight away.")
                             .font(.callout)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -55,14 +54,10 @@ struct StorageSettingsPage: View {
             }
 
             SettingsSection("Pictures, videos and files") {
-                VStack(alignment: .leading, spacing: 14) {
-                    usageRow("Using", bytes: data.mediaBytes, limitMB: data.mediaLimitMB)
-                    LimitPicker(choices: DataSettings.mediaChoices, selection: $data.mediaLimitMB)
-                    FieldNote("What’s been loaded is kept, so pictures you’ve seen show again without the network, and a video you watched on Wi-Fi plays again on mobile data or with no signal (kept still encrypted). Half the limit is for pictures and files, half for videos. Past it, what you opened longest ago goes first. iOS may also clear it when the iPhone is low on space.")
-                    Button("Clear pictures, videos and files") { confirmMedia = true }
-                        .buttonStyle(.chriscord(.ghost, fill: true))
-                        .disabled(clearing)
-                }
+                Text("Not kept on this iPhone: they can be any size. Each loads from the server when it’s shown (videos stream), and is let go when the app closes.")
+                    .font(.callout)
+                    .foregroundStyle(p.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .foregroundStyle(p.text)
@@ -73,12 +68,6 @@ struct StorageSettingsPage: View {
             clearing = true
             Task { await store.clearHistoryCache(); clearing = false }
         }
-        .chriscordConfirm(isPresented: $confirmMedia, title: "Clear kept pictures, videos and files?",
-                          message: "They load from the server again when you open them. Nothing is deleted from the server.",
-                          confirm: "Clear", destructive: true) {
-            clearing = true
-            Task { await store.clearMediaCache(); clearing = false }
-        }
     }
 
     /// Which network the phone's on, and what that means right now.
@@ -86,7 +75,7 @@ struct StorageSettingsPage: View {
         let net = store.network
         let p = store.palette
         let (icon, title, text): (String, String, String) = {
-            if !net.online { return ("signal_cellular_alt", "No connection", "What’s kept on this iPhone still shows.") }
+            if !net.online { return ("signal_cellular_alt", "No connection", "Kept messages, and whatever’s open, still show.") }
             if net.constrained { return ("signal_cellular_alt", "Low Data Mode is on", "Only what you open loads.") }
             if net.expensive { return ("signal_cellular_alt", "On mobile data", "Pictures load when you tap them.") }
             return ("public", net.interface == .wired ? "On a wired network" : "On Wi-Fi", "Everything loads by itself.")

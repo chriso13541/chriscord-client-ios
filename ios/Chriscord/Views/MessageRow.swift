@@ -229,12 +229,19 @@ private struct MediaThumb: View {
         // it may load now (a tap, Wi-Fi).
         .task(id: "\(attachment.id ?? "")#\(thumbnail == nil ? store.network.generation : -1)#\(allowed)#\(store.dataPolicy.pictures)\(store.dataPolicy.previews)") {
             guard thumbnail == nil else { return }
+            // Still in memory from earlier: no opening or fetching.
+            if let id = attachment.id,
+               let img = attachment.isVideo ? VideoThumbs.shared.cached(id) : ThumbCache.shared.image("pic:" + id) {
+                thumbnail = img
+                held = false
+                return
+            }
             let policy = store.dataPolicy
             if attachment.isVideo {
                 // A frame from it, read through the streaming server — on
                 // mobile data only if previews load by themselves there
                 // (tapping still plays it).
-                let onPhone = store.isOnPhone(attachment) // (its opened copy; checking a video's every chunk costs too much here)
+                let onPhone = store.isOnPhone(attachment)
                 guard policy.previews || onPhone else { held = true; return }
                 held = false
                 if !onPhone {
@@ -249,7 +256,7 @@ private struct MediaThumb: View {
                 return
             }
             guard attachment.isImage else { return }
-            let onPhone = store.isOnPhone(attachment, chunks: false)
+            let onPhone = store.isOnPhone(attachment)
             guard policy.pictures || allowed || onPhone else { held = true; return }
             held = false
             if !onPhone && !allowed {
@@ -265,6 +272,7 @@ private struct MediaThumb: View {
                 let url = try await store.fileURL(for: attachment)
                 thumbnail = await Task.detached { Thumbnailer.downsample(url, maxPixel: 1200) }.value
                 failed = thumbnail == nil
+                if let img = thumbnail, let id = attachment.id { ThumbCache.shared.set(img, for: "pic:" + id) }
             } catch {
                 failed = true
             }

@@ -201,8 +201,8 @@ Scrolling up used to wait until you hit the top, then make a round trip for the 
 
 - Anything already on the phone shows whatever the network. A picture waiting for a tap shows its size. Tapping a video always plays it.
 - Pictures loading by themselves (on Wi-Fi) wait until they've been on screen for a moment, so a long scroll doesn't download everything it passes, and only three download at once (two video frames).
-- A picture is kept once, as the opened file. (Its encrypted chunks used to be kept too, which wrote every picture twice.) Half the media limit is for pictures and files, half for videos' chunks, each losing what was used longest ago first. The chunks' total is counted once and then kept up to date, so nothing reads through every file until it's actually over the limit.
-- The page shows which network you're on, how much kept history and kept media take, a size limit for each (media: 512 MB to 10 GB, 2 GB by default), and buttons to clear each. Turning off "Keep message history" clears it.
+- **Pictures, videos and files aren't kept on the phone**: they can be any size. Videos stream and are never written. A picture or file that's opened (to show it, Quick Look, share or save) is written, decrypted, to a scratch folder for this run of the app only: it's emptied at launch and kept under 200 MB meanwhile. What the chat shows is kept as small thumbnails in memory, so scrolling back doesn't fetch again until iOS wants the memory back. A video AVPlayer can't stream is only downloaded instead if it's 200 MB or less.
+- The page shows which network you're on, how much kept history takes, its size limit, and a button to clear it. Turning off "Keep message history" clears it.
 
 ## On the move
 
@@ -219,7 +219,6 @@ A phone switches networks all the time: Wi-Fi to mobile data walking out of the 
   - A fetch that breaks off is retried from the 64 KB chunk it got to, straight away when the network changes, else with a short back-off, for up to 45 s before the player is told. The local server answers the player at once and sends the bytes as they arrive, so to AVPlayer a network switch is a buffering pause.
   - If the player still gives up (no network for longer than that, say), the viewer shows "Waiting for the network…", then gives it a fresh copy of the video at the same point once there's a network again.
   - Anything that couldn't load for lack of network (picture, video frame, text or PDF preview) tries again when the network comes back.
-- **What you've loaded opens without the network** (`core/chunkcache.go`). Every chunk fetched is kept in the app's Caches folder exactly as the server stores it, still encrypted (its key only lives in memory, inside the decrypted message). A video played on Wi-Fi plays again on mobile data or with no signal, scrubbing back is instant, and a download that broke off resumes. Damaged chunks are thrown away and fetched again. It's limited to 1 GB, least recently used first, and iOS may empty it when space is short. Signing out of the account clears it.
 
 ## Look and feel
 
@@ -247,7 +246,7 @@ The work is split the same way as chat:
 
 The core runs a tiny HTTP server on 127.0.0.1, the same idea as the desktop's `/e2ee-file/` handler:
 - AVPlayer asks it for byte ranges.
-- It fetches only the encrypted 64 KB chunks covering each range (or reads them from the phone, if they've been fetched before), decrypts them, and passes them on.
+- It fetches only the encrypted 64 KB chunks covering each range, decrypts them, and passes them on. Nothing is kept on the phone.
 - A fetch that breaks off picks up from the chunk it reached (see **On the move**).
 - Each file gets a random, unguessable URL, because other apps on the phone can reach localhost too.
 
@@ -261,7 +260,7 @@ CHRISCORD_TEST_SERVER=http://127.0.0.1:7070 CHRISCORD_TEST_KEY=<join key> \
   go test -tags integration -run Integration -v ./...
 ```
 
-`voice_test.go` checks the call encryption against values made by the desktop's own code (sealed frames, the call code, a wrapped key and a signed hello), and runs two apps through a whole key exchange, including someone the member list doesn't allow, who never gets a key. `voice_loopback_test.go` runs the phone's whole call path against a pretend server on this computer: offer, answer and ICE both ways, its sealed voice reaching the server, the other side's voice reaching Swift opened, and a renegotiation adding a third person without disturbing anyone already there. `roster_test.go` is the desktop's own tests for the signed member list. `stream_net_test.go` checks attachments over a bad network: a connection that keeps breaking off, one that goes quiet, a file the server says is gone, playing from the phone with the server unreachable, fetching only the chunks the phone doesn't have, and a network change cutting a retry's wait short. `historycache_test.go` runs kept history against a pretend server that pages like the real one: scrolling up with pages fetched ahead, keeping it across a restart (and another account not being able to read it), joining the latest page onto what's kept and not joining across a gap, the server's answer winning over a stale page (a deletion, an edit), live updates, and turning it off.
+`voice_test.go` checks the call encryption against values made by the desktop's own code (sealed frames, the call code, a wrapped key and a signed hello), and runs two apps through a whole key exchange, including someone the member list doesn't allow, who never gets a key. `voice_loopback_test.go` runs the phone's whole call path against a pretend server on this computer: offer, answer and ICE both ways, its sealed voice reaching the server, the other side's voice reaching Swift opened, and a renegotiation adding a third person without disturbing anyone already there. `roster_test.go` is the desktop's own tests for the signed member list. `stream_net_test.go` checks attachments over a bad network: a connection that keeps breaking off, one that goes quiet, a file the server says is gone, and a network change cutting a retry's wait short. `historycache_test.go` runs kept history against a pretend server that pages like the real one: scrolling up with pages fetched ahead, keeping it across a restart (and another account not being able to read it), joining the latest page onto what's kept and not joining across a gap, the server's answer winning over a stale page (a deletion, an edit), live updates, and turning it off.
 
 The integration test needs a server with at least one text channel. It covers:
 - A "desktop" account and a "phone" account joining.

@@ -286,7 +286,7 @@ struct TextFileCard: View {
 
     private func load() async {
         guard preview == nil else { return }
-        guard store.dataPolicy.previews || allowed || store.isOnPhone(attachment, chunks: true) else { held = true; return }
+        guard store.dataPolicy.previews || allowed || store.isOnPhone(attachment) else { held = true; return }
         held = false
         do {
             let pv = try await TextPreviews.shared.load(attachment, store: store)
@@ -729,6 +729,28 @@ struct HeldPreview: View {
     }
 }
 
+// MARK: - Thumbnails in memory
+
+/// Pictures and video frames as shown in the chat, kept in memory only (the
+/// files themselves aren't kept: attachments can be any size). Scrolling
+/// back to one shows it without opening or fetching it again, until iOS
+/// needs the memory back.
+final class ThumbCache: @unchecked Sendable {
+    static let shared = ThumbCache()
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 64 << 20 // decoded pixels, bytes
+        return c
+    }()
+
+    func image(_ key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+
+    func set(_ image: UIImage, for key: String) {
+        let px = image.size.width * image.size.height * image.scale * image.scale
+        cache.setObject(image, forKey: key as NSString, cost: Int(px) * 4)
+    }
+}
+
 // MARK: - Video thumbnails
 
 /// A frame from each video, for its card in the chat. Read through the
@@ -736,7 +758,6 @@ struct HeldPreview: View {
 @MainActor
 final class VideoThumbs {
     static let shared = VideoThumbs()
-    private var done: [String: UIImage] = [:]
     private var failed: Set<String> = []
     private var running: [String: Task<UIImage?, Never>] = [:]
 
@@ -748,7 +769,7 @@ final class VideoThumbs {
 
     func thumbnail(for a: Attachment, store: ChatStore) async -> UIImage? {
         guard let id = a.id, !id.isEmpty else { return nil }
-        if let img = done[id] { return img }
+        if let img = cached(id) { return img }
         if failed.contains(id) { return nil }
         if let t = running[id] { return await t.value }
         guard let url = try? store.streamURL(for: a) else { return nil }
@@ -756,10 +777,12 @@ final class VideoThumbs {
         running[id] = t
         let img = await t.value
         running[id] = nil
-        if let img { done[id] = img } else { failed.insert(id) }
-        if done.count > 120 { done.removeValue(forKey: done.keys.first!) }
+        if let img { ThumbCache.shared.set(img, for: "video:" + id) } else { failed.insert(id) }
         return img
     }
+
+    /// The frame, if it's still in memory.
+    func cached(_ id: String) -> UIImage? { ThumbCache.shared.image("video:" + id) }
 
     /// Half a second in (the very first frame is often black), else the start.
     nonisolated private static func frame(_ url: URL) async -> UIImage? {

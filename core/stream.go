@@ -5,14 +5,14 @@ package chriscord
 // Same idea as the desktop's serveE2EEFile: a small HTTP server on
 // 127.0.0.1 answers the player's Range requests by fetching just the
 // encrypted chunks that cover them and decrypting those. So AVPlayer
-// starts at once and can seek anywhere in a 141 MB video.
+// starts at once and can seek anywhere in a 141 MB video. Nothing is kept
+// on the phone: attachments can be any size.
 //
 // Each file gets an unguessable URL (other apps on the phone can reach
 // localhost too), and the server only listens on the loopback address.
 //
 // On a phone the network under a download can change or vanish at any
 // moment, so (copyPlain):
-//   - chunks already fetched come from the phone (chunkcache.go);
 //   - every fetch has timeouts, and one that goes quiet for fetchStall is
 //     dropped rather than left hanging;
 //   - a fetch that fails or breaks off is retried from the chunk it got to
@@ -179,26 +179,16 @@ func (p *playerWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// copyPlain writes plaintext bytes from..to of an encrypted attachment.
-// Chunks come from the phone when they're kept there, the rest from the
-// server — fetched in runs, retried where they broke off — and are kept
-// as they arrive.
+// copyPlain writes plaintext bytes from..to of an encrypted attachment,
+// fetched from the server and decrypted as it goes. Nothing is kept on the
+// phone: attachments can be any size. A fetch that fails or breaks off is
+// retried from the chunk it got to (retrier).
 func (c *Client) copyPlain(ctx context.Context, dst io.Writer, e fileEntry, from, to int64) error {
-	return c.copyPlainKeeping(ctx, dst, e, from, to, true)
-}
-
-// copyPlainKeeping is copyPlain, with keep saying whether fetched chunks
-// are kept. A whole download (SaveFile) doesn't keep them: the app keeps
-// the opened file instead, and keeping both wrote every picture twice.
-func (c *Client) copyPlainKeeping(ctx context.Context, dst io.Writer, e fileEntry, from, to int64, keep bool) error {
 	first, last := from/fileChunk, to/fileChunk
 	total := fileChunks(e.size)
-	key := c.cacheKey(e.url)
-	c.chunks.touch(key)
 	buf := make([]byte, fileChunk+chacha20poly1305.Overhead)
 	plain := make([]byte, 0, fileChunk)
 	var body io.ReadCloser
-	var at, end int64 // the chunk the open fetch is at, and the last it covers
 	defer func() {
 		if body != nil {
 			body.Close()
@@ -207,52 +197,27 @@ func (c *Client) copyPlainKeeping(ctx context.Context, dst io.Writer, e fileEntr
 	var retry retrier
 	for i := first; i <= last; {
 		ct := buf[:chunkPlainLen(e.size, i)+chacha20poly1305.Overhead]
-		nonce := chunkNonce(i, i == total-1)
 		var err error
-		if body == nil && c.chunks.read(key, i, ct) {
-			if plain, err = e.aead.Open(plain[:0], nonce, ct, nil); err != nil {
-				c.chunks.drop(key, i) // damaged: fetch it again
-				continue
-			}
-		} else {
-			if body == nil || at != i {
-				if body != nil {
-					body.Close()
-					body = nil
-				}
-				// The run of chunks from here that aren't kept yet.
-				end = i
-				for end < last && !c.chunks.has(key, end+1) {
-					end++
-				}
-				if body, err = c.fetchChunks(ctx, e, i, end); err != nil {
-					body = nil
-					if werr := retry.wait(ctx, err); werr != nil {
-						return werr
-					}
-					continue
-				}
-				at = i
-			}
-			if _, err = io.ReadFull(body, ct); err != nil {
-				body.Close()
+		if body == nil {
+			// From chunk i to the end of the range (again from here after a break).
+			if body, err = c.fetchChunks(ctx, e, i, last); err != nil {
 				body = nil
-				if werr := retry.wait(ctx, fmt.Errorf("reading chunk %d: %w", i, err)); werr != nil {
+				if werr := retry.wait(ctx, err); werr != nil {
 					return werr
 				}
 				continue
 			}
-			at++
-			if at > end {
-				body.Close()
-				body = nil
+		}
+		if _, err = io.ReadFull(body, ct); err != nil {
+			body.Close()
+			body = nil
+			if werr := retry.wait(ctx, fmt.Errorf("reading chunk %d: %w", i, err)); werr != nil {
+				return werr
 			}
-			if plain, err = e.aead.Open(plain[:0], nonce, ct, nil); err != nil {
-				return fmt.Errorf("chunk %d didn't decrypt (tampered with?)", i)
-			}
-			if keep {
-				c.chunks.put(key, i, ct)
-			}
+			continue
+		}
+		if plain, err = e.aead.Open(plain[:0], chunkNonce(i, i == total-1), ct, nil); err != nil {
+			return fmt.Errorf("chunk %d didn't decrypt (tampered with?)", i)
 		}
 		retry.ok()
 		start, stop := i*fileChunk, i*fileChunk+int64(len(plain))

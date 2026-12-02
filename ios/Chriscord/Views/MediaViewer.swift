@@ -238,8 +238,8 @@ private struct VideoPage: View {
     }
 
     /// Streams the video, and keeps it going when the network changes under
-    /// it. The Go core already retries a broken fetch for a while, and plays
-    /// what's been fetched before from the phone; if the player still gives
+    /// it. The Go core already retries a broken fetch for a while (nothing
+    /// is kept on the phone: videos can be any size); if the player still gives
     /// up (no network for longer than that, or iOS closed the local
     /// server), it's given a fresh item where it was, once there's a
     /// network again — rather than staying a black frame with a greyed-out
@@ -281,9 +281,15 @@ private struct VideoPage: View {
             print("video: playback stopped (\(item.error?.localizedDescription ?? "?")), attempt \(failures)")
             // Never played at all, with a working network: it's not the
             // network, it's the stream (a format AVPlayer won't stream, say).
-            // Download it and play that, as before.
+            // Download it and play that, as before — only if it's small:
+            // a big video isn't written to the phone.
             if !everPlayed, store.network.online, failures >= 2 {
                 recovering = false
+                guard let size = attachment.size, size <= 200 << 20 else {
+                    error = "This video can’t be played here. Save it, or open it on a computer."
+                    player = nil
+                    return
+                }
                 do {
                     let local = try await store.fileURL(for: attachment)
                     p.replaceCurrentItem(with: AVPlayerItem(url: local))
