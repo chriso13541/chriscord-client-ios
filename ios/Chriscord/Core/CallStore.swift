@@ -719,7 +719,9 @@ final class CallStore {
             if let m = s.muteStates { muteStates.merge(m) { _, new in new } }
             serverMuted = Set(s.serverMuted ?? [])
             serverDeafened = Set(s.serverDeafened ?? [])
-            screenOn = Set(s.screenOn ?? [])
+            let screens = Set(s.screenOn ?? [])
+            if screens != screenOn { print("screen: sharing now: \(screens.sorted()) (was \(screenOn.sorted()))") }
+            screenOn = screens
             // The share you're watching ended (or they left).
             if let w = watching, !screenOn.contains(w) || !(channels[boardID ?? ""] ?? []).contains(w) {
                 stopWatching(w, tellServer: false)

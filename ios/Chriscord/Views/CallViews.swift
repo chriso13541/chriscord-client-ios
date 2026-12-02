@@ -401,7 +401,7 @@ private struct StreamTile: View {
                                           center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: side * 0.8))
                 VStack(spacing: 8) {
                     Icon("screen_share", size: 30).foregroundStyle(.white.opacity(0.85))
-                    Text("\(store.displayName(user)) is sharing their screen")
+                    Text("\(store.displayName(user))'s stream")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
                         .multilineTextAlignment(.center)

@@ -108,6 +108,9 @@ func (c *Client) handleVoice(kind string, m *serverMsg, raw []byte) bool {
 	_ = json.Unmarshal(raw, &v)
 	switch kind {
 	case "voice_state":
+		if len(v.ScreenOn) > 0 {
+			log.Printf("voice: state — sharing their screen: %v", v.ScreenOn)
+		}
 		c.callKeys.updateRoster(v.Channels)
 		c.emit("voice_state", map[string]interface{}{
 			"channels": orEmpty(v.Channels), "reconnecting": orEmpty(v.Reconnecting),
