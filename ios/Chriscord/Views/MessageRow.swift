@@ -227,7 +227,7 @@ private struct MediaThumb: View {
         }
         // Again when the network comes back (if it hadn't loaded), or when
         // it may load now (a tap, Wi-Fi).
-        .task(id: "\(attachment.id ?? "")#\(thumbnail == nil ? store.network.generation : -1)#\(allowed)#\(store.dataPolicy.pictures)\(store.dataPolicy.previews)") {
+        .task(id: "\(attachment.id ?? "")#\(thumbnail == nil ? store.network.generation : -1)#\(allowed)#\(store.dataPolicy.pictures)\(store.dataPolicy.pictureLimit ?? 0)\(store.dataPolicy.previews)") {
             guard thumbnail == nil else { return }
             // Still in memory from earlier: no opening or fetching.
             if let id = attachment.id,
@@ -257,7 +257,7 @@ private struct MediaThumb: View {
             }
             guard attachment.isImage else { return }
             let onPhone = store.isOnPhone(attachment)
-            guard policy.pictures || allowed || onPhone else { held = true; return }
+            guard DataSettings.autoLoads(policy, size: attachment.size) || allowed || onPhone else { held = true; return }
             held = false
             if !onPhone && !allowed {
                 // Loading by itself: only once it's stayed on screen a

@@ -114,7 +114,7 @@ struct StreamViewer: View {
                     scheduleHide()
                 }
                 Slider(value: Binding(get: { call.streamAudio(user).volume },
-                                      set: { call.setStreamVolume(($0 * 20).rounded() / 20, for: user); scheduleHide() }),
+                                      set: { call.setStreamVolume(($0 * 100).rounded() / 100, for: user); scheduleHide() }),
                        in: 0...2)
                     .tint(store.palette.accent)
                     .frame(minWidth: 70, maxWidth: 220)

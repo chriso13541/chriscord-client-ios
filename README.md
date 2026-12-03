@@ -194,12 +194,12 @@ Scrolling up used to wait until you hit the top, then make a round trip for the 
 
 | | Wi-Fi | Mobile data | Low Data Mode |
 |---|---|---|---|
-| Pictures | load | tap to load | tap to load |
+| Pictures | load | up to 10 MB load, bigger ones tap to load | tap to load |
 | Video frames, text and PDF previews | load | tap to load (setting) | tap to load |
 | Older messages fetched ahead | 2 pages | 1 page (setting) | none |
 | Kept messages checked again after | 10 min | 1 day | never |
 
-- Anything already on the phone shows whatever the network. A picture waiting for a tap shows its size. Tapping a video always plays it.
+- Anything already on the phone shows whatever the network. A picture waiting for a tap shows its size. A picture in the chat is the whole file (the server can't make smaller previews of encrypted files), so it costs the same data as saving it. Tapping a video always plays it.
 - Pictures loading by themselves (on Wi-Fi) wait until they've been on screen for a moment, so a long scroll doesn't download everything it passes, and only three download at once (two video frames).
 - **Pictures, videos and files aren't kept on the phone**: they can be any size. Videos stream and are never written. A picture or file that's opened (to show it, Quick Look, share or save) is written, decrypted, to a scratch folder for this run of the app only: it's emptied at launch and kept under 200 MB meanwhile. What the chat shows is kept as small thumbnails in memory, so scrolling back doesn't fetch again until iOS wants the memory back. A video AVPlayer can't stream is only downloaded instead if it's 200 MB or less.
 - The page shows which network you're on, how much kept history takes, its size limit, and a button to clear it. Turning off "Keep message history" clears it.

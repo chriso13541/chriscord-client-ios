@@ -1465,7 +1465,13 @@ final class ChatStore {
                     try await background { try core.c.resume(domain) }
                     guard !Task.isCancelled, self.wantConnected else { break }
                     self.reconnecting = false
-                    if let b = self.currentBoard { try? core.c.subscribe(b.id) }
+                    // Off the main thread: it sends on the new connection
+                    // (and reads the channel's kept history), which on a
+                    // network that's just changed can take seconds.
+                    if let b = self.currentBoard {
+                        let id = b.id
+                        Task.detached { try? core.c.subscribe(id) }
+                    }
                     self.call.serverReconnected() // back into the call, if you were in one
                     Task { await self.loadPlugins() }
                     try? await self.loadRooms()

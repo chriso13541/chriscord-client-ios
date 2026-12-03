@@ -103,6 +103,17 @@ func (lc *laneClient) resetLocked() {
 func (lc *laneClient) begin(domain string) {
 	pinned := lc.loadPins(domain)
 	lc.mu.Lock()
+	// Back on the same server (the network changed, say): the lanes from
+	// before are dropped for new ones, so tell their plugins to forget
+	// them. Otherwise each plugin kept sending every panel update down
+	// lanes nobody was reading, until the server's limit on how much a bot
+	// may send started dropping messages to the live ones.
+	var old []*appLane
+	if serverKeyOf(lc.domain) == serverKeyOf(domain) {
+		for _, l := range lc.lanes {
+			old = append(old, l)
+		}
+	}
 	lc.resetLocked()
 	lc.pinned = pinned
 	lc.domain = domain
@@ -111,6 +122,9 @@ func (lc *laneClient) begin(domain string) {
 	lc.mu.Unlock()
 	if start {
 		go lc.pingLoop()
+	}
+	for _, l := range old {
+		_ = lc.sendOn(l, []byte(`{"t":"bye"}`), false)
 	}
 	if data, err := lc.fetchList(); err == nil {
 		lc.listed(data)
@@ -479,7 +493,7 @@ func (lc *laneClient) sendOn(l *appLane, plain []byte, keep bool) error {
 }
 
 // pingLoop keeps lanes from being forgotten while nothing's sent on them
-// (the plugin forgets ones idle for 2 hours).
+// (the plugin forgets ones it hasn't heard from for 40 minutes).
 func (lc *laneClient) pingLoop() {
 	t := time.NewTicker(lanePingEvery)
 	defer t.Stop()

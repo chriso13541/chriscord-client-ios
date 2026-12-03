@@ -10,9 +10,10 @@ import Observation
 /// - **Wi-Fi** (or anything iOS doesn't call expensive): everything loads,
 ///   two pages of older messages are fetched ahead as you scroll up, and kept
 ///   pages are checked with the server again after 10 minutes.
-/// - **Mobile data**: pictures wait for a tap (always: loading every picture
-///   scrolled past cost too much data, and on a long scroll back it kept the
-///   phone busy); video frames and text/PDF previews wait for a tap too
+/// - **Mobile data**: pictures up to 10 MB load by themselves; bigger ones
+///   wait for a tap (a picture in the chat is the whole file: the server
+///   can't make smaller previews of encrypted files); video frames and
+///   text/PDF previews wait for a tap
 ///   (unless turned on); one page is fetched ahead (a page of messages is a
 ///   few tens of KB); kept pages are trusted for a day before they're
 ///   checked again.
@@ -38,6 +39,16 @@ final class DataSettings {
     var historyBytes: Int64 = 0
 
     static let historyChoices = [50, 100, 250, 500]
+    /// On mobile data, pictures up to this size load by themselves.
+    static let cellularPictureLimit: Int64 = 10 << 20
+
+    /// Whether a picture of this size loads by itself under this policy.
+    static func autoLoads(_ p: Policy, size: Int64?) -> Bool {
+        guard p.pictures else { return false }
+        guard let limit = p.pictureLimit else { return true }
+        guard let size, size > 0 else { return false } // unknown: ask
+        return size <= limit
+    }
 
     /// Something changed that the Go core's told about (ChatStore.applyDataPolicy).
     @ObservationIgnored var onChange: (() -> Void)?
@@ -58,6 +69,8 @@ final class DataSettings {
     /// What to do on the network the phone's on now.
     struct Policy: Equatable {
         var pictures: Bool
+        /// Pictures bigger than this wait for a tap (nil: any size).
+        var pictureLimit: Int64? = nil
         var previews: Bool
         var prefetchPages: Int
         /// Check kept pages with the server again after this (s; 0 never).
@@ -69,7 +82,7 @@ final class DataSettings {
             return Policy(pictures: false, previews: false, prefetchPages: 0, revalidateSecs: 0)
         }
         if net.expensive {
-            return Policy(pictures: false, previews: cellularPreviews,
+            return Policy(pictures: true, pictureLimit: Self.cellularPictureLimit, previews: cellularPreviews,
                           prefetchPages: cellularPreload ? 1 : 0, revalidateSecs: 24 * 3600)
         }
         return Policy(pictures: true, previews: true, prefetchPages: 2, revalidateSecs: 10 * 60)

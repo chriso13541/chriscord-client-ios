@@ -238,7 +238,7 @@ struct PluginCard: View {
             .accessibilityLabel(a.muted ? "Unmute, just for you" : "Mute, just for you")
             Slider(value: Binding(get: { call.audio(user).volume },
                                   set: { v in
-                                      call.setVolume((v * 20).rounded() / 20, for: user)
+                                      call.setVolume((v * 100).rounded() / 100, for: user)
                                       if call.audio(user).muted, v > 0 { call.toggleLocalMute(user) } // turning it up unmutes
                                   }),
                    in: 0...2)

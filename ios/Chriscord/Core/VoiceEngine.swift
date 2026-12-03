@@ -122,7 +122,7 @@ final class VoiceEngine: @unchecked Sendable {
         // end rebuilds it instead of guessing (see decode). Tuned for ~10%
         // loss — a weak signal's, not Wi-Fi's — which costs a few kbit/s.
         if let encoder { _ = chriscord_opus_tune(encoder, 1, 10) }
-        for name in ["join", "leave", "mute", "unmute", "deafen", "undeafen"] {
+        for name in ["join", "leave", "mute", "unmute", "deafen", "undeafen", "webcam_start", "webcam_stop"] {
             if let url = Bundle.main.url(forResource: name, withExtension: "wav"),
                let samples = Self.load(url) {
                 sfx[name] = samples
@@ -362,7 +362,7 @@ final class VoiceEngine: @unchecked Sendable {
     // MARK: - Sounds
 
     /// One of the desktop's sound pack (join, leave, mute, unmute, deafen,
-    /// undeafen), mixed into the call.
+    /// undeafen, webcam_start, webcam_stop), mixed into the call.
     func play(_ name: String) {
         queue.async { [self] in
             guard running, let samples = sfx[name] else { return }

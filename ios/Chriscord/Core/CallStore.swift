@@ -779,12 +779,17 @@ final class CallStore {
         guard let b = boardID else { return }
         reconnectTask?.cancel() // a rebuild started before the server connection went: this replaces it
         connection = "reconnecting"
-        core.c.setVoiceMuted(muted || deafened)
-        core.c.setVoiceDeafened(deafened)
-        let core = self.core, others = othersJSON(b)
+        let core = self.core, others = othersJSON(b), m = muted || deafened, d = deafened
         Task {
             do {
-                try await background { try core.c.joinVoice(b, others: others) }
+                // All of it off the main thread: each sends on the server
+                // connection, which can take seconds on a network that's
+                // just changed — the app froze while it waited.
+                try await background {
+                    core.c.setVoiceMuted(m)
+                    core.c.setVoiceDeafened(d)
+                    try core.c.joinVoice(b, others: others)
+                }
                 if let user = self.watching { self.streamVideo.reset(); self.sendWatch(user, true) }
             } catch {
                 self.chat?.notice = "Couldn’t rejoin the call: \(error.localizedDescription)"
@@ -899,6 +904,11 @@ final class CallStore {
         case "voice_state":
             guard let s = StateEvent.decode(payload) else { return true }
             let before = boardID.map { Set(channels[$0] ?? []) } ?? []
+            // For the sounds: who's there counting people reconnecting (a
+            // phone changing networks isn't leaving and joining), and who
+            // was sharing.
+            let wasHere = boardID.map { before.union(reconnecting[$0] ?? []) } ?? []
+            let wasSharing = screenOn
             channels = s.channels ?? [:]
             reconnecting = s.reconnecting ?? [:]
             if let m = s.muteStates { muteStates.merge(m) { _, new in new } }
@@ -918,6 +928,7 @@ final class CallStore {
                     engine.forget(gone)
                     speaking.remove(gone)
                 }
+                callSounds(board: b, wasHere: wasHere, wasSharing: wasSharing)
             }
         case "voice_speaking":
             guard let e = SpeakingEvent.decode(payload), e.boardID == boardID, e.username != me else { return true }
@@ -958,6 +969,24 @@ final class CallStore {
             return false
         }
         return true
+    }
+
+    /// Sounds for what others do in your call, as the desktop plays them:
+    /// someone joining or leaving, and someone starting or stopping a screen
+    /// share (the desktop's stream sounds — it happens in the background,
+    /// so you hear that it started). Only once the server has you in the
+    /// call: joining yourself has its own sound, and everyone already there
+    /// isn't "joining". People reconnecting still count as there.
+    private func callSounds(board: String, wasHere: Set<String>, wasSharing: Set<String>) {
+        guard wasHere.contains(me) else { return }
+        let here = Set(channels[board] ?? []).union(reconnecting[board] ?? [])
+        guard here.contains(me) else { return } // you're the one leaving
+        let joined = here.subtracting(wasHere).subtracting([me])
+        let left = wasHere.subtracting(here).subtracting([me])
+        let started = screenOn.subtracting(wasSharing).intersection(here).subtracting([me])
+        let stopped = wasSharing.subtracting(screenOn).intersection(wasHere).subtracting([me])
+        if !joined.isEmpty { engine.play("join") } else if !left.isEmpty { engine.play("leave") }
+        if !started.isEmpty { engine.play("webcam_start") } else if !stopped.isEmpty { engine.play("webcam_stop") }
     }
 
     /// The call's connection failed (the network changed, say): rebuild it

@@ -418,7 +418,10 @@ struct LivePill: View {
 }
 
 /// Someone's screen share in the call (the desktop's "is sharing their
-/// screen" tile): tap to watch it full screen.
+/// screen" tile). Watching starts only from its Watch Stream button — the
+/// whole tile used to be the button, so a swipe across the call (to shrink
+/// it, say) that started on the tile could start watching. Once you're
+/// watching, tapping the picture opens it full screen again.
 private struct StreamTile: View {
     let user: String
     let side: CGFloat
@@ -428,28 +431,30 @@ private struct StreamTile: View {
         let call = store.call
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         let live = call.watching == user && !call.streamPresented
-        Button { call.watch(user) } label: {
-            ZStack {
-                shape.fill(RadialGradient(colors: [Color(hex: "#232a36"), Color(hex: "#0b0d11")],
-                                          center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: side * 0.8))
-                if live {
-                    // Still watching, shrunk: the picture itself. Tap for
-                    // full screen again.
-                    StreamVideoView(video: call.streamVideo)
-                    VStack {
+        ZStack {
+            shape.fill(RadialGradient(colors: [Color(hex: "#232a36"), Color(hex: "#0b0d11")],
+                                      center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: side * 0.8))
+            if live {
+                // Still watching, shrunk: the picture itself. A tap (not a
+                // swipe) brings it back full screen.
+                StreamVideoView(video: call.streamVideo)
+                    .contentShape(shape)
+                    .onTapGesture { call.expandStream() }
+                VStack {
+                    Spacer()
+                    HStack {
+                        Text("\(store.displayName(user))'s stream")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
                         Spacer()
-                        HStack {
-                            Text("\(store.displayName(user))'s stream")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                                .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-                            Spacer()
-                        }
                     }
-                    .padding(8)
-                } else {
+                }
+                .padding(8)
+                .allowsHitTesting(false)
+            } else {
                 VStack(spacing: 8) {
                     Icon("screen_share", size: 30).foregroundStyle(.white.opacity(0.85))
                     Text("\(store.displayName(user))'s stream")
@@ -458,26 +463,29 @@ private struct StreamTile: View {
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .padding(.horizontal, 10)
-                    Text("Watch Stream")
-                        .font(.footnote.weight(.bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(store.palette.accent, in: RoundedRectangle(cornerRadius: 6))
+                    Button { call.watch(user) } label: {
+                        Text("Watch Stream")
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(store.palette.accent, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(ChromePressStyle())
+                    .accessibilityLabel("Watch \(store.displayName(user))'s stream")
                 }
-                }
-                VStack {
-                    HStack { LivePill(); Spacer() }
-                    Spacer()
-                }
-                .padding(8)
             }
-            .frame(width: side, height: side)
-            .clipShape(shape)
-            .contentShape(shape)
+            VStack {
+                HStack { LivePill(); Spacer() }
+                Spacer()
+            }
+            .padding(8)
+            .allowsHitTesting(false)
         }
-        .buttonStyle(ChromePressStyle())
+        .frame(width: side, height: side)
+        .clipShape(shape)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("\(store.displayName(user))'s screen")
-        .accessibilityHint("Watch it")
     }
 }
 
@@ -1055,7 +1063,7 @@ struct CallUserSheet: View {
             HStack(spacing: 10) {
                 Icon("volume_off", size: 18).foregroundStyle(p.textMuted)
                 Slider(value: Binding(get: { call.audio(user).volume },
-                                      set: { call.setVolume(($0 * 20).rounded() / 20, for: user) }),
+                                      set: { call.setVolume(($0 * 100).rounded() / 100, for: user) }),
                        in: 0...2)
                     .tint(p.accent)
                 Icon("volume_up", size: 18).foregroundStyle(p.textMuted)

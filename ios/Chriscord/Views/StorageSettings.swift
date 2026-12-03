@@ -19,7 +19,7 @@ struct StorageSettingsPage: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top, spacing: 10) {
                         Icon("image", size: 20).foregroundStyle(p.accent)
-                        Text("Pictures show as a card with their size, and load when you tap them. Ones already opened since the app started show straight away.")
+                        Text("Pictures up to 10 MB load by themselves. Bigger ones show as a card with their size, and load when you tap them. A picture in the chat is the whole file, so it costs the same data as saving it; saving or sharing it afterwards costs nothing more.")
                             .font(.callout)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -77,7 +77,7 @@ struct StorageSettingsPage: View {
         let (icon, title, text): (String, String, String) = {
             if !net.online { return ("signal_cellular_alt", "No connection", "Kept messages, and whatever’s open, still show.") }
             if net.constrained { return ("signal_cellular_alt", "Low Data Mode is on", "Only what you open loads.") }
-            if net.expensive { return ("signal_cellular_alt", "On mobile data", "Pictures load when you tap them.") }
+            if net.expensive { return ("signal_cellular_alt", "On mobile data", "Pictures over 10 MB load when you tap them.") }
             return ("public", net.interface == .wired ? "On a wired network" : "On Wi-Fi", "Everything loads by itself.")
         }()
         return HStack(spacing: 12) {

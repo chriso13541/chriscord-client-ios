@@ -59,6 +59,11 @@ type voiceSession struct {
 	local    *webrtc.TrackLocalStaticSample
 	stopped  chan struct{}
 	stopOnce sync.Once
+	// The microphone's packets on their way out (sendLoop). The audio
+	// thread only ever drops a packet in here: it must never wait on the
+	// network, or on pion — when the network changed under a call, a
+	// write that blocked stalled iOS's audio, which can freeze the app.
+	out chan []byte
 
 	// Trickle ICE: candidates are held until the other side is ready for
 	// them (see the desktop's voice.go for the whole story).
@@ -72,10 +77,30 @@ type voiceSession struct {
 func (s *voiceSession) close() {
 	s.stopOnce.Do(func() {
 		close(s.stopped)
-		if s.pc != nil {
-			_ = s.pc.Close()
+		if pc := s.pc; pc != nil {
+			// In the background: closing a connection whose network has
+			// gone can take a while (or, in pion, occasionally hang), and
+			// whoever's hanging up — the app reconnecting, the main thread
+			// leaving a server — mustn't wait on it.
+			go func() { _ = pc.Close() }()
 		}
 	})
+}
+
+// sendLoop seals and sends the microphone's packets, off the audio thread.
+func (s *voiceSession) sendLoop() {
+	for {
+		select {
+		case <-s.stopped:
+			return
+		case opus := <-s.out:
+			sealed := s.c.callKeys.seal(kindAudio, opus)
+			if sealed == nil {
+				continue
+			}
+			_ = s.local.WriteSample(media.Sample{Data: sealed, Duration: voiceFrameMs * time.Millisecond})
+		}
+	}
 }
 
 // voiceMsg is the voice-related parts of a server message.
@@ -269,7 +294,9 @@ func (c *Client) LeaveVoice() {
 }
 
 // SendVoiceFrame sends one 20 ms Opus packet from the microphone (sealed
-// end to end first). Called from the audio thread; cheap.
+// end to end first). Called from the audio thread: it only queues the
+// packet (sendLoop does the rest), and never waits — if the queue's full
+// (the connection's stuck), the packet's dropped, as the network would.
 func (c *Client) SendVoiceFrame(opus []byte) {
 	c.voiceMu.Lock()
 	s := c.voice
@@ -277,11 +304,11 @@ func (c *Client) SendVoiceFrame(opus []byte) {
 	if s == nil || len(opus) == 0 {
 		return
 	}
-	sealed := c.callKeys.seal(kindAudio, opus)
-	if sealed == nil {
-		return
+	b := append([]byte(nil), opus...)
+	select {
+	case s.out <- b:
+	default:
 	}
-	_ = s.local.WriteSample(media.Sample{Data: sealed, Duration: voiceFrameMs * time.Millisecond})
 }
 
 func parseOthers(s string) []string {
@@ -382,7 +409,8 @@ func (c *Client) startVoice(board string, others []string, reason string) error 
 		_, _ = pc.AddTransceiverFromTrack(scr, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly})
 	}
 
-	s := &voiceSession{c: c, board: board, pc: pc, local: local, stopped: make(chan struct{})}
+	s := &voiceSession{c: c, board: board, pc: pc, local: local, stopped: make(chan struct{}), out: make(chan []byte, 25)}
+	go s.sendLoop()
 
 	pc.OnICECandidate(func(cand *webrtc.ICECandidate) {
 		if cand == nil {
