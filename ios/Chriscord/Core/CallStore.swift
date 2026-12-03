@@ -758,7 +758,7 @@ final class CallStore {
         lastSpeaker = nil
         encryption = CallEncryption()
         joinedAt = nil
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { presented = false }
+        withAnimation(.easeOut(duration: 0.3)) { presented = false }
         if let user = watching { stopWatching(user, tellServer: false) }
     }
 

@@ -160,6 +160,11 @@ struct MuteBadges: View {
 struct CallOverlay: View {
     @Environment(ChatStore.self) private var store
 
+    static var screenHeight: CGFloat {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        return scene?.screen.bounds.height ?? 1000
+    }
+
     var body: some View {
         let call = store.call
         ZStack {
@@ -171,11 +176,17 @@ struct CallOverlay: View {
             }
             if call.inCall && call.presented {
                 CallScreen()
-                    .transition(.move(edge: .bottom))
+                    // Down by the whole screen's height, not the view's:
+                    // its background reaches past the safe area, and moving
+                    // it only its own height left that part showing at the
+                    // bottom until the animation's tail ran out.
+                    .transition(.offset(y: Self.screenHeight + 40))
                     .zIndex(1)
             }
         }
-        .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.presented)
+        // Up with a spring; down fast at first, easing off once it's off the screen (the end of the curve happens out of sight).
+        .animation(call.presented ? .spring(response: 0.42, dampingFraction: 0.88) : .easeOut(duration: 0.3),
+                   value: call.presented)
         .animation(.spring(response: 0.42, dampingFraction: 0.88), value: call.inCall)
         .animation(.easeOut(duration: 0.2), value: store.drawerShowing)
         // Watching someone's screen share: full screen (StreamViewer.swift).
@@ -268,11 +279,13 @@ struct CallScreen: View {
         .onChange(of: call.presented) { _, on in if on { drag = 0 } }
     }
 
+    /// Down and away, from wherever a swipe left it (drag stays as it is
+    /// while it goes — setting it back to 0 first pulled it back up a
+    /// little before it left; it's reset when the call screen next opens).
     private func minimize() {
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+        withAnimation(.easeOut(duration: 0.3)) {
             store.call.presented = false
         }
-        drag = 0
     }
 
     private var header: some View {
