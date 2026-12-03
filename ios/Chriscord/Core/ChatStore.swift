@@ -1170,7 +1170,8 @@ final class ChatStore {
             let add = page.messages.filter { !known.contains($0.id) }
             if !add.isEmpty {
                 messages.insert(contentsOf: add, at: 0)
-                olderPrepended += 1 // the chat keeps your place (ChatView)
+                olderPrepended += 1 // a flick stops here (ChatView)
+                print("older: +\(add.count) from \(page.cached ? "the phone" : "the server"), \(messages.count) loaded\(page.atStart ? ", at the start" : "")")
             }
             if page.atStart { reachedTop = true }
         } catch {

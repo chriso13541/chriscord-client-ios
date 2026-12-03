@@ -197,8 +197,12 @@ struct ChatView: View {
                 .scrollTargetLayout()
             }
             .defaultScrollAnchor(.bottom)
+            // Spelled out: when the content changes size (older messages
+            // going in above, rows measured as they come on screen), what's
+            // at the bottom stays put, so nothing on screen moves.
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             // Which messages are on screen: loading older ones starts when
-            // the oldest showing is within 40 of the top of what's loaded
+            // the oldest showing is within 25 of the top of what's loaded
             // (about a page ahead), so scrolling up doesn't hit a wall.
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
                 // Message ids (UUIDv7) sort oldest first, like the list.
@@ -216,30 +220,25 @@ struct ChatView: View {
                 visible.id = top
                 loadOlderIfNear()
             }
-            // Older messages went in above: put back the message you were
-            // looking at. Without this a fast flick up never reached the top
-            // of the list: each page that went in (instantly, from the kept
-            // history) moved you up into it, which asked for the next, and
-            // so on to the channel's start, with the app lagging all the way.
-            // This also ends the flick there, like reaching the end of a list.
+            // Older messages went in above. The list keeps your place by
+            // itself (anchored to the bottom: content growing above doesn't
+            // move what you're looking at). Putting it back by hand
+            // (scrolling to the message you were on) made it worse: the
+            // new rows' heights are only estimates until they're on screen,
+            // so the first time into a channel that landed far off — the
+            // "teleport" up.
+            //
+            // What it doesn't do is stop a flick that's still coasting: it
+            // carried on up into the new messages, set off the next page,
+            // and so on. So mid-coast, scrolling's turned off for a moment
+            // (which stops it right there), and no more pages load until
+            // you scroll again. Not while your finger's on the screen.
             .onChange(of: store.olderPrepended) { _, _ in
-                guard let id = visible.id else { return }
-                // Mid-flick (your finger's off and it's coasting): stop it
-                // here. Putting your place back doesn't stop a coasting
-                // scroll by itself — it carried on into the new messages and
-                // set off the next page, about 100 messages up in one flick.
-                // Turning scrolling off for a moment does stop it. Not while
-                // your finger's on the screen: that's you scrolling.
-                let coasting = visible.phase == .decelerating
-                if coasting {
-                    holdScroll = true
-                    visible.waitForNewScroll = true // no more pages until you scroll again
-                }
-                proxy.scrollTo(id, anchor: .top)
-                DispatchQueue.main.async {
-                    proxy.scrollTo(id, anchor: .top) // once laid out
-                    if coasting { holdScroll = false }
-                }
+                guard visible.phase == .decelerating else { return }
+                holdScroll = true
+                visible.waitForNewScroll = true
+                // Long enough to be drawn with scrolling off (which is what stops it).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { holdScroll = false }
             }
             // A page arrived: if you're still near the top (it was a short
             // one), keep going.
@@ -350,14 +349,14 @@ struct ChatView: View {
         }
     }
 
-    /// Loads older messages if the oldest on screen is within 40 of the top
+    /// Loads older messages if the oldest on screen is within 25 of the top
     /// of what's loaded — only after you've scrolled yourself (never on
     /// its own as the list lays out), and not while a try has just failed
     /// (the placeholder's "Try again", or the network coming back, does that).
     private func loadOlderIfNear() {
         guard userScrolled, store.historyLoaded, !store.reachedTop, !store.loadingOlder, !store.olderFailed,
               Date().timeIntervalSince(visible.lastLoad) > 0.4, !visible.waitForNewScroll,
-              let id = visible.id, store.messages.prefix(40).contains(where: { $0.id == id }) else { return }
+              let id = visible.id, store.messages.prefix(25).contains(where: { $0.id == id }) else { return }
         visible.lastLoad = Date()
         Task { await store.loadOlder() }
     }
