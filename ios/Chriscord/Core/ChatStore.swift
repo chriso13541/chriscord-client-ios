@@ -70,9 +70,13 @@ final class ChatStore {
     /// The last try at loading older messages failed (the network): the
     /// top of the list offers to try again, and it does when the network's back.
     var olderFailed = false
-    /// Bumped each time older messages go in above: the chat puts back
-    /// the message you were looking at, so the new ones don't push you up.
+    /// Bumped each time older messages go in above: the chat keeps your
+    /// place, so the new ones don't move what you're looking at.
     var olderPrepended = 0
+    /// Called just before older messages go in above (ChatView notes where
+    /// you are, to keep you there).
+    @ObservationIgnored var beforeOlderPrepend: (() -> Void)?
+    @ObservationIgnored var beforeOlderPrependBoard: String?
     /// What's showing came from the phone's kept history, and the server's
     /// latest is still on its way.
     @ObservationIgnored private var showingCached = false
@@ -1169,6 +1173,7 @@ final class ChatStore {
             let known = Set(messages.map(\.id))
             let add = page.messages.filter { !known.contains($0.id) }
             if !add.isEmpty {
+                beforeOlderPrepend?() // the chat notes your place (ChatView)
                 messages.insert(contentsOf: add, at: 0)
                 olderPrepended += 1 // a flick stops here (ChatView)
                 print("older: +\(add.count) from \(page.cached ? "the phone" : "the server"), \(messages.count) loaded\(page.atStart ? ", at the start" : "")")

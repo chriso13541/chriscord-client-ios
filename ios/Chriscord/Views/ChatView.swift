@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ChatView: View {
     let board: Board
@@ -110,9 +111,18 @@ struct ChatView: View {
                 Task { await store.sendSticker(st, replyTo: reply) }
             } : nil)
         }
-        .onAppear { store.open(board) }
+        .onAppear {
+            store.open(board)
+            // Just before older messages go in above: note where you are,
+            // measured from the bottom (see keepPlace).
+            let box = visible
+            store.beforeOlderPrepend = { box.noteDistanceFromBottom() }
+            store.beforeOlderPrependBoard = board.id
+        }
         .onDisappear {
             jumpTask?.cancel()
+            // (Unless the next channel's chat has already set its own.)
+            if store.beforeOlderPrependBoard == board.id { store.beforeOlderPrepend = nil }
             store.close(board)
         }
     }
@@ -195,6 +205,8 @@ struct ChatView: View {
                 }
                 .padding(.bottom, 8)
                 .scrollTargetLayout()
+                // Finds the UIKit scroll view underneath (keepPlace needs it).
+                .background(ScrollViewFinder { [visible] in visible.scrollView = $0 })
             }
             .defaultScrollAnchor(.bottom)
             // Spelled out: when the content changes size (older messages
@@ -220,20 +232,26 @@ struct ChatView: View {
                 visible.id = top
                 loadOlderIfNear()
             }
-            // Older messages went in above. The list keeps your place by
-            // itself (anchored to the bottom: content growing above doesn't
-            // move what you're looking at). Putting it back by hand
-            // (scrolling to the message you were on) made it worse: the
-            // new rows' heights are only estimates until they're on screen,
-            // so the first time into a channel that landed far off — the
-            // "teleport" up.
+            // Older messages went in above: keep your place. The scroll
+            // view keeps its distance from the top, so without this you
+            // land at the top of the new messages — near the top of what's
+            // loaded again, which loads the next page, and so on: the
+            // teleport up through the history. (SwiftUI's own bottom
+            // anchoring didn't catch the first page into a channel, and
+            // scrolling back to the message you were on by its id missed,
+            // since the new rows' heights are only guesses until they're
+            // drawn.) So it's done in UIKit, by distance from the bottom,
+            // which the new rows above don't change: exact whatever they
+            // measure. Done again a moment later in case the list was laid
+            // out in two passes; it's the same distance, so it never moves
+            // you twice.
             //
-            // What it doesn't do is stop a flick that's still coasting: it
-            // carried on up into the new messages, set off the next page,
-            // and so on. So mid-coast, scrolling's turned off for a moment
-            // (which stops it right there), and no more pages load until
-            // you scroll again. Not while your finger's on the screen.
+            // A flick still coasting is stopped there too, and no more pages
+            // load until you scroll again: one page per flick.
             .onChange(of: store.olderPrepended) { _, _ in
+                let box = visible
+                DispatchQueue.main.async { box.keepPlace() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { box.keepPlace(); box.forgetPlace() }
                 guard visible.phase == .decelerating else { return }
                 holdScroll = true
                 visible.waitForNewScroll = true
@@ -539,6 +557,27 @@ struct ChatView: View {
 /// The oldest message on screen (a box, so changing it doesn't redraw).
 final class VisibleTop {
     var id: String?
+    /// The chat's UIKit scroll view, and how far from the bottom of its
+    /// content you were just before older messages went in above.
+    weak var scrollView: UIScrollView?
+    private var fromBottom: CGFloat?
+
+    func noteDistanceFromBottom() {
+        guard let sv = scrollView else { return }
+        fromBottom = sv.contentSize.height - sv.contentOffset.y
+    }
+
+    /// Back to the same distance from the bottom (whatever went in above).
+    func keepPlace() {
+        guard let sv = scrollView, let d = fromBottom else { return }
+        sv.layoutIfNeeded()
+        let y = max(-sv.adjustedContentInset.top, sv.contentSize.height - d)
+        if abs(sv.contentOffset.y - y) > 0.5 {
+            sv.contentOffset.y = y
+        }
+    }
+
+    func forgetPlace() { fromBottom = nil }
     /// What the scrolling's doing: finger on (.interacting), coasting
     /// after a flick (.decelerating), still (.idle)…
     var phase: ScrollPhase = .idle
@@ -546,6 +585,31 @@ final class VisibleTop {
     var waitForNewScroll = false
     /// When the last older page was asked for (no more than one per 0.4 s).
     var lastLoad = Date.distantPast
+}
+
+/// Finds the UIScrollView a SwiftUI ScrollView is drawn with (from a view
+/// inside its content), for what SwiftUI can't do itself.
+private struct ScrollViewFinder: UIViewRepresentable {
+    let found: (UIScrollView) -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let v = Probe()
+        v.found = found
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    func updateUIView(_ v: Probe, context: Context) { v.found = found }
+
+    final class Probe: UIView {
+        var found: ((UIScrollView) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var v = superview
+            while let current = v, !(current is UIScrollView) { v = current.superview }
+            if let sv = v as? UIScrollView { found?(sv) }
+        }
+    }
 }
 
 /// The top of the list while there's more above: a few placeholder
