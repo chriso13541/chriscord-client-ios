@@ -226,11 +226,12 @@ struct CallScreen: View {
     var body: some View {
         let call = store.call
         let p = store.palette
-        // The whole screen, edge to edge, with the content kept inside
-        // the safe area by padding. (The background used to reach past the
-        // safe area by itself, but the rounded clip for swiping down cut it
-        // back to the safe area, so the chat showed through above and
-        // below — its message box under the controls.)
+        // The content stays inside the safe area (clear of the Dynamic
+        // Island and the home bar); the background is a shape of its own
+        // that reaches the screen's edges, rounded while you swipe it
+        // down. (Clipping the whole thing to a rounded shape cut the
+        // background back to the safe area, and the chat showed through
+        // above and below.)
         GeometryReader { geo in
             VStack(spacing: 0) {
                 header
@@ -240,11 +241,12 @@ struct CallScreen: View {
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
             }
-            .padding(.top, geo.safeAreaInsets.top)
-            .padding(.bottom, geo.safeAreaInsets.bottom)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(p.bgDarkest)
-            .clipShape(RoundedRectangle(cornerRadius: drag > 0 ? 36 : 0, style: .continuous))
+            .background {
+                RoundedRectangle(cornerRadius: drag > 0 ? 36 : 0, style: .continuous)
+                    .fill(p.bgDarkest)
+                    .ignoresSafeArea()
+            }
             .scaleEffect(1 - min(drag, 400) / 2400, anchor: .top)
             .offset(y: drag)
             .simultaneousGesture(
@@ -262,7 +264,6 @@ struct CallScreen: View {
                     }
             )
         }
-        .ignoresSafeArea()
         .sheet(isPresented: $showingEncryption) { CallEncryptionSheet() }
         .onChange(of: call.presented) { _, on in if on { drag = 0 } }
     }
