@@ -220,12 +220,21 @@ struct ChatView: View {
                 // Message ids (UUIDv7) sort oldest first, like the list.
                 // More than 70 messages below the newest one on screen:
                 // Jump to present shows. (Only set when it flips.)
-                if let bottom = ids.max() {
-                    let far = !store.messages.suffix(71).contains(where: { $0.id == bottom })
-                    if far != farFromBottom {
-                        farFromBottom = far
-                        if !far { newBelow = 0 }
-                    }
+                // Rows just deleted can still be in the list of what's on
+                // screen for a moment (deleting a tall picture at the bottom
+                // flashed the button): only messages still loaded count, and
+                // with none of them on screen yet, nothing changes.
+                let tail = Set(store.messages.suffix(71).map(\.id))
+                let far: Bool?
+                if ids.contains(where: { tail.contains($0) }) {
+                    far = false
+                } else {
+                    let onScreen = Set(ids)
+                    far = store.messages.contains(where: { onScreen.contains($0.id) }) ? true : nil
+                }
+                if let far, far != farFromBottom {
+                    farFromBottom = far
+                    if !far { newBelow = 0 }
                 }
                 let top = ids.min()
                 guard top != visible.id else { return }
