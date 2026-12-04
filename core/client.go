@@ -474,6 +474,9 @@ func (c *Client) connectLocked(domain, serverKey, invite string) error {
 	if err != nil {
 		return err
 	}
+	if hp := hostPortOf(base); hp != hostPortOf(domain) {
+		defer allowPinning(hp)() // https on another port than the address implied
+	}
 	if !strings.EqualFold(base, normaliseHTTP(domain)) {
 		log.Printf("tls: %s now takes encrypted connections — using %s", domain, base)
 		domain = base // the saved entry follows (upsertServer matches either scheme)
@@ -505,7 +508,7 @@ func (c *Client) connectLocked(domain, serverKey, invite string) error {
 			if f := friendlyNetError(err); f != err {
 				return f
 			}
-			return fmt.Errorf("challenge failed: %w", err)
+			return explainHTTPSRequired(domain, fmt.Errorf("challenge failed: %w", err))
 		}
 		if nb, err := hex.DecodeString(ch.Nonce); err != nil || len(nb) < 16 {
 			return errors.New("server sent a malformed nonce")

@@ -314,3 +314,33 @@ func TestCallHelloPQ(t *testing.T) {
 		b.callKeys.end()
 	}
 }
+
+func TestClassicalBoxesOnlyForOldHistory(t *testing.T) {
+	resetPQ(t, true)
+	const srv = "https://a.example:7070"
+	// First look at the channel: generation 7 is the newest, so 1–7 may
+	// still come in X25519-only boxes…
+	if !classicalAllowed(srv, "b1", 7, 7) || !classicalAllowed(srv, "b1", 7, 3) {
+		t.Fatal("old history refused")
+	}
+	// …and later, when the channel is at 9, 8 and 9 may not (nothing makes
+	// them any more), while old history still opens.
+	if classicalAllowed(srv, "b1", 9, 8) || classicalAllowed(srv, "b1", 9, 9) {
+		t.Fatal("an X25519-only box for a new generation was allowed")
+	}
+	if !classicalAllowed(srv, "b1", 9, 7) {
+		t.Fatal("old history refused later on")
+	}
+	// The point is kept for good (a restart, or a server reporting a
+	// higher "latest", doesn't move it).
+	pqIDMu.Lock()
+	pqIDs = nil
+	pqIDMu.Unlock()
+	if classicalAllowed(srv, "b1", 50, 8) {
+		t.Fatal("the cut-off moved")
+	}
+	// Per channel and per server.
+	if !classicalAllowed(srv, "b2", 3, 3) || !classicalAllowed("https://b.example:7070", "b1", 9, 9) {
+		t.Fatal("cut-off leaked between channels or servers")
+	}
+}

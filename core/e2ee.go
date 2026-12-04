@@ -180,6 +180,11 @@ func (e *e2eState) fetch(boardID string) (*boardKeys, error) {
 				}
 			}
 		}
+		// An X25519-only box: only for old history (pqsign.go).
+		if !strings.HasPrefix(b.Box, pqBoxPrefix) && !classicalAllowed(domain, boardID, r.Latest, b.Generation) {
+			log.Printf("e2ee: an X25519-only key for %s (generation %d) is newer than any app makes them — refused", boardID, b.Generation)
+			continue
+		}
 		key, classical, err := openBox(id, b.Sender.PublicKey, senderEnc, boardID, b.Generation, b.Box)
 		if err != nil {
 			log.Printf("key for %s gen %d didn't open: %v", boardID, b.Generation, err)
