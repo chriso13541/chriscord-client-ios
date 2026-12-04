@@ -929,7 +929,7 @@ final class ChatStore {
 
     func messageLink(_ m: Message) -> String {
         var base = (connectedDomain ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if !base.contains("://") { base = "http://" + base }
+        if !base.contains("://") { base = "https://" + base }
         return "\(base)/channels/\(m.boardID)/\(m.id)"
     }
 
