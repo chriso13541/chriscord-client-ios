@@ -121,6 +121,9 @@ func NewClient(dataDir string) *Client {
 	certPinsMu.Lock()
 	certPinsDir, certPins = dataDir, nil // server certificates (servertls.go)
 	certPinsMu.Unlock()
+	pqIDMu.Lock()
+	pqIDDir, pqIDs = dataDir, nil // pinned ML-DSA keys (pqsign.go)
+	pqIDMu.Unlock()
 	c.e2 = newE2E(c)
 	c.callKeys = newCallCrypto(c)
 	c.roster = newRosterClient(c)
@@ -541,11 +544,17 @@ func (c *Client) connectLocked(domain, serverKey, invite string) error {
 
 	display := domain
 	var info struct {
-		Name string `json:"name"`
+		Name   string `json:"name"`
+		PQSigs bool   `json:"pq_sigs"`
 	}
-	if doReq(ctx, "GET", base+"/api/info", "", nil, &info) == nil && info.Name != "" {
-		display = info.Name
+	says := false
+	if doReq(ctx, "GET", base+"/api/info", "", nil, &info) == nil {
+		if info.Name != "" {
+			display = info.Name
+		}
+		says = info.PQSigs
 	}
+	notePQServer(domain, says) // whether ML-DSA signatures are required here (pqsign.go)
 	c.upsertServer(SavedServer{Domain: domain, ServerKey: serverKey, DisplayName: display, LastUsername: join.Username})
 
 	wsURL := httpToWS(base) + "/ws?token=" + url.QueryEscape(join.Token) + "&status=online"

@@ -1,0 +1,316 @@
+package chriscord
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
+)
+
+// resetPQ gives a test its own pin file, with the server carrying ML-DSA
+// signatures (or not).
+func resetPQ(t *testing.T, serverCarries bool) {
+	pqIDMu.Lock()
+	pqIDDir, pqIDs = t.TempDir(), nil
+	pqIDMu.Unlock()
+	pqSignMu.Lock()
+	pqSignCache = map[string]*mldsa65.PrivateKey{}
+	pqSignMu.Unlock()
+	serverPQSigs.Store(serverCarries)
+	t.Cleanup(func() { serverPQSigs.Store(false) })
+}
+
+func TestPQSigKeys(t *testing.T) {
+	resetPQ(t, true)
+	_, a, _ := ed25519.GenerateKey(rand.Reader)
+	_, b, _ := ed25519.GenerateKey(rand.Reader)
+	pa1, _, _ := pqSigKeyFromSeed(a.Seed())
+	pa2, _, _ := pqSigKeyFromSeed(a.Seed())
+	pb, _, _ := pqSigKeyFromSeed(b.Seed())
+	if !pa1.Equal(pa2) || pa1.Equal(pb) {
+		t.Fatal("ML-DSA key isn't a function of the seed alone")
+	}
+	msg := []byte("hello")
+	sig := pqSign(a, msg)
+	if len(sig) != mldsa65.SignatureSize || !pqVerify(pa1, msg, sig) {
+		t.Fatal("signature didn't verify")
+	}
+	if pqVerify(pb, msg, sig) || pqVerify(pa1, []byte("hellp"), sig) {
+		t.Fatal("signature verified where it shouldn't")
+	}
+	// The context string is part of it: a bare ML-DSA signature isn't ours.
+	_, sk, _ := pqSigKeyFromSeed(a.Seed())
+	other := make([]byte, mldsa65.SignatureSize)
+	mldsa65.SignTo(sk, msg, nil, true, other)
+	if pqVerify(pa1, msg, other) {
+		t.Fatal("a signature without chriscord's context verified")
+	}
+}
+
+// published is what an account's app puts on the server.
+func published(t *testing.T, priv ed25519.PrivateKey) (enc, ek []byte, f map[string]string) {
+	t.Helper()
+	id, err := newIdentity(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, ek = id.encPub[:], id.pqDK.EncapsulationKey().Bytes()
+	// Not via pqIdentityFields: that pins one's own key, which the test is
+	// about to check as someone else's.
+	sk, _ := pqSigKey(priv)
+	edPub := priv.Public().(ed25519.PublicKey)
+	sigPub := sk.Public().(*mldsa65.PublicKey).Bytes()
+	f = map[string]string{
+		"pq_id":      base64.StdEncoding.EncodeToString(sigPub),
+		"pq_id_bind": hex.EncodeToString(ed25519.Sign(priv, pqIDBindMessage(edPub, sigPub))),
+		"pq_id_sig":  base64.StdEncoding.EncodeToString(pqSign(priv, pqIDBundleMessage(edPub, sigPub, enc, ek))),
+	}
+	return
+}
+
+func ptr(s string) *string { return &s }
+
+func TestPQIdentityPinning(t *testing.T) {
+	resetPQ(t, true)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	edHex := hex.EncodeToString(pub)
+	enc, ek, f := published(t, priv)
+
+	// Before it's pinned, an account without ML-DSA (an older app) passes.
+	if !pqCheckMember(edHex, nil, nil, nil, enc, ek) {
+		t.Fatal("an older app's keys refused")
+	}
+	// Tampered: the ML-DSA key vouching for other encryption keys.
+	otherEnc := append([]byte(nil), enc...)
+	otherEnc[0] ^= 1
+	if pqCheckMember(edHex, ptr(f["pq_id"]), ptr(f["pq_id_bind"]), ptr(f["pq_id_sig"]), otherEnc, ek) {
+		t.Fatal("ML-DSA signature over different encryption keys accepted")
+	}
+	// Genuine: accepted and pinned.
+	if !pqCheckMember(edHex, ptr(f["pq_id"]), ptr(f["pq_id_bind"]), ptr(f["pq_id_sig"]), enc, ek) {
+		t.Fatal("genuine keys refused")
+	}
+	if !pqRequired(edHex) {
+		t.Fatal("not pinned")
+	}
+	// Now without ML-DSA (a server, or someone who forged Ed25519, leaving
+	// it off): refused.
+	if pqCheckMember(edHex, nil, nil, nil, enc, ek) {
+		t.Fatal("keys without ML-DSA accepted after pinning")
+	}
+	// Someone who can forge Ed25519 binds an ML-DSA key of their own:
+	// it isn't the pinned one, so it's refused.
+	_, attacker, _ := ed25519.GenerateKey(rand.Reader)
+	ask, _ := pqSigKey(attacker)
+	apub := ask.Public().(*mldsa65.PublicKey).Bytes()
+	bind := hex.EncodeToString(ed25519.Sign(priv, pqIDBindMessage(pub, apub))) // "forged" Ed25519
+	bundle := base64.StdEncoding.EncodeToString(pqSign(attacker, pqIDBundleMessage(pub, apub, enc, ek)))
+	err := checkPQIdentity(pub, base64.StdEncoding.EncodeToString(apub), bind, bundle, enc, ek)
+	if !errors.Is(err, errPQIdentityChanged) {
+		t.Fatalf("replacement ML-DSA key: %v", err)
+	}
+	// Pins survive a restart.
+	pqIDMu.Lock()
+	pqIDs = nil
+	pqIDMu.Unlock()
+	if !pqRequired(edHex) {
+		t.Fatal("pin not kept")
+	}
+	// On a server that doesn't carry ML-DSA, nothing's required…
+	serverPQSigs.Store(false)
+	if !pqCheckMember(edHex, nil, nil, nil, enc, ek) {
+		t.Fatal("required on a server that can't carry it")
+	}
+}
+
+func TestPQServerNoDowngrade(t *testing.T) {
+	resetPQ(t, false)
+	notePQServer("https://a.example:7070", false)
+	if serverPQSigs.Load() {
+		t.Fatal("required on a server that never carried it")
+	}
+	notePQServer("https://a.example:7070", true)
+	notePQServer("https://a.example:7070", false) // …until it claims otherwise
+	if !serverPQSigs.Load() {
+		t.Fatal("a server switched the requirement off")
+	}
+}
+
+func TestPQBoxSignature(t *testing.T) {
+	resetPQ(t, true)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	sender := hex.EncodeToString(pub)
+	sig := pqSign64(priv, boxSigMessage("b1", 3, sender, "r1", "pq1:BOX"))
+	pk, _, _ := pqSigKeyFromSeed(priv.Seed())
+	if !pqVerify64(pk, boxSigMessage("b1", 3, sender, "r1", "pq1:BOX"), sig) {
+		t.Fatal("box signature didn't verify")
+	}
+	for _, m := range [][]byte{
+		boxSigMessage("b2", 3, sender, "r1", "pq1:BOX"),
+		boxSigMessage("b1", 4, sender, "r1", "pq1:BOX"),
+		boxSigMessage("b1", 3, sender, "r2", "pq1:BOX"),
+		boxSigMessage("b1", 3, sender, "r1", "pq1:BOY"),
+	} {
+		if pqVerify64(pk, m, sig) {
+			t.Fatal("box signature moved to another box")
+		}
+	}
+}
+
+// pinFor pins k's ML-DSA key, as seeing its published keys would.
+func pinFor(t *testing.T, k rk) {
+	t.Helper()
+	sk, err := pqSigKey(k.priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pinPQIdentity(k.hex, sk.Public().(*mldsa65.PublicKey).Bytes()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stripPQ(e RosterEntry) RosterEntry {
+	e.Sigs = append([]RosterSig(nil), e.Sigs...)
+	for i := range e.Sigs {
+		e.Sigs[i].PQ = ""
+	}
+	return e
+}
+
+func TestRosterPQ(t *testing.T) {
+	resetPQ(t, true)
+	owner, m1, m2, m3 := newRK(), newRK(), newRK(), newRK()
+	policy := RosterPolicy{Approvers: "owner", Need: "1"}
+
+	// Entries signed before ML-DSA existed (Ed25519 only), then the app
+	// with this in place sees the list for the first time.
+	l := startLog(t, owner, policy, nil, nil, nil)
+	old := l.propose(addOp(owner, m1), true, owner)
+	l.entries[len(l.entries)-1] = stripPQ(old) // as an older app made it
+	r, err := BuildRoster(append([]RosterEntry{stripPQ(l.entries[0])}, l.entries[1:]...))
+	if err != nil || len(r.Rejected) != 0 {
+		t.Fatalf("pre-ML-DSA list: %v %v", err, r.Rejected)
+	}
+	notePQRosterFrom(r.ID, r.Applied)
+	pinFor(t, owner)
+
+	// Old entries still check out with the owner pinned (grandfathered).
+	r, err = BuildRoster(append([]RosterEntry{stripPQ(l.entries[0])}, l.entries[1:]...))
+	if err != nil || len(r.Rejected) != 0 {
+		t.Fatalf("old entries refused once pinned: %v %v", err, r.Rejected)
+	}
+	// A new entry from the pinned owner with both signatures: applies.
+	op := addOp(owner, m2)
+	op.Roster = r.ID
+	good, _ := makeRosterEntry(op, owner.priv)
+	if err := r.Apply(good); err != nil {
+		t.Fatalf("signed both ways: %v", err)
+	}
+	// One with only Ed25519 (forged, or a downgrade): refused.
+	op = addOp(owner, m3)
+	op.Roster = r.ID
+	bad, _ := makeRosterEntry(op, owner.priv)
+	if err := r.Apply(stripPQ(bad)); err == nil {
+		t.Fatal("Ed25519-only entry from a pinned signer accepted")
+	}
+	// A wrong ML-DSA signature: refused too.
+	wrong := bad
+	wrong.Sigs = append([]RosterSig(nil), bad.Sigs...)
+	wrong.Sigs[0].PQ = good.Sigs[0].PQ
+	if err := r.Apply(wrong); err == nil {
+		t.Fatal("entry with someone else's ML-DSA signature accepted")
+	}
+	if err := r.Apply(bad); err != nil {
+		t.Fatalf("the genuine one: %v", err)
+	}
+
+	// Another app, which has never seen this list (no point set), still
+	// holds the owner to ML-DSA once they've used it in the list.
+	pqIDMu.Lock()
+	delete(pqRosterAt, r.ID)
+	pqIDMu.Unlock()
+	log := append([]RosterEntry{stripPQ(l.entries[0])}, l.entries[1:]...)
+	log = append(log, good)
+	op = addOp(owner, newRK())
+	op.Roster = r.ID
+	late, _ := makeRosterEntry(op, owner.priv)
+	r2, _ := BuildRoster(append(log, stripPQ(late)))
+	if len(r2.Rejected) != 1 {
+		t.Fatalf("after an ML-DSA entry, an Ed25519-only one should be refused: %v", r2.Rejected)
+	}
+
+	// The same list on a server that doesn't carry ML-DSA: nothing is
+	// required beyond what the list itself showed.
+	serverPQSigs.Store(false)
+	r3, _ := BuildRoster(append([]RosterEntry{stripPQ(l.entries[0])}, l.entries[1:]...))
+	if len(r3.Rejected) != 0 {
+		t.Fatal("refused on a server without ML-DSA")
+	}
+	_ = m1
+}
+
+func addOp(by, who rk) RosterOp {
+	op := newRosterOp("", by.hex, opAdd)
+	op.Key, op.Kind = who.hex, kindMember
+	return op
+}
+
+// Call hellos carry an ML-DSA signature; once someone's key is pinned, a
+// hello without it (stripped, or forged with Ed25519 alone) is ignored.
+func TestCallHelloPQ(t *testing.T) {
+	for _, strip := range []bool{false, true} {
+		alice, bob := newRK(), newRK()
+		l := startLog(t, alice, RosterPolicy{Approvers: "owner", Need: "1"},
+			[]RosterMember{rosterMemberOf(alice), rosterMemberOf(bob)}, nil,
+			[]RosterAccess{{Board: "voice1", All: true}})
+		r := &relay{peers: map[string]*Client{}}
+		a := callPeer(t, "alice", alice.priv, r)
+		b := callPeer(t, "bob", bob.priv, r)
+		resetPQ(t, true) // after NewClient, which points the pins at its folder
+		pinFor(t, alice)
+		pinFor(t, bob)
+		sawPQS := false
+		r.drop = func(from string, msg map[string]interface{}) bool {
+			if d, ok := msg["data"].(map[string]interface{}); ok && d["t"] == "hello" {
+				if d["pqs"] != nil && d["pqs"] != "" {
+					sawPQS = true
+				}
+				if strip && from == "alice" {
+					delete(d, "pqs")
+				}
+			}
+			return false
+		}
+		for _, c := range []*Client{a, b} {
+			c.roster.r, c.roster.state = l.r, rosterActive
+		}
+		state := map[string][]string{"voice1": {"alice", "bob"}}
+		a.callKeys.updateRoster(state)
+		a.callKeys.begin("voice1")
+		b.callKeys.updateRoster(state)
+		b.callKeys.begin("voice1")
+		for i := 0; i < 15; i++ {
+			r.pump()
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(switchDelay)
+		if !sawPQS {
+			t.Fatal("hellos went without an ML-DSA signature")
+		}
+		frame := b.callKeys.seal(kindAudio, []byte("hi alice"))
+		_, heard := a.callKeys.open("bob", kindAudio, frame)
+		if !strip && !heard {
+			t.Fatal("alice couldn't hear bob with both signatures in place")
+		}
+		if strip && heard {
+			t.Fatal("bob took alice's hello without its ML-DSA signature")
+		}
+		a.callKeys.end()
+		b.callKeys.end()
+	}
+}
