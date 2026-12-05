@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chriso13541/chriscord-ios/core/internal/cloudproto"
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
@@ -342,5 +343,29 @@ func TestClassicalBoxesOnlyForOldHistory(t *testing.T) {
 	// Per channel and per server.
 	if !classicalAllowed(srv, "b2", 3, 3) || !classicalAllowed("https://b.example:7070", "b1", 9, 9) {
 		t.Fatal("cut-off leaked between channels or servers")
+	}
+}
+
+// The app's ML-DSA signatures and bind message are what chriscord.app
+// checks (cloudproto.go, shared with the accounts service).
+func TestPQMatchesCloudProto(t *testing.T) {
+	resetPQ(t, true)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	sk, _ := pqSigKey(priv)
+	raw := sk.Public().(*mldsa65.PublicKey).Bytes()
+	if string(pqIDBindMessage(pub, raw)) != string(cloudproto.CloudPQBindMessage(pub, raw)) {
+		t.Fatal("bind messages differ between the app and chriscord.app")
+	}
+	key := base64.StdEncoding.EncodeToString(raw)
+	bind := hex.EncodeToString(ed25519.Sign(priv, pqIDBindMessage(pub, raw)))
+	if !cloudproto.VerifyCloudPQBind(hex.EncodeToString(pub), key, bind) {
+		t.Fatal("chriscord.app wouldn't take the app's bind")
+	}
+	msg := cloudproto.CloudSigMessage("login", "00ff", hex.EncodeToString(pub))
+	if !cloudproto.VerifyCloudPQSig(key, pqSign64(priv, msg), msg) {
+		t.Fatal("chriscord.app wouldn't take the app's ML-DSA signature")
+	}
+	if cloudproto.VerifyCloudPQSig(key, pqSign64(priv, msg), cloudproto.CloudSigMessage("delete", "00ff", hex.EncodeToString(pub))) {
+		t.Fatal("an ML-DSA signature moved to another action")
 	}
 }
