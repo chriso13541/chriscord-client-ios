@@ -298,6 +298,11 @@ type fileMeta struct {
 	Key     string `json:"k"`
 	Spoiler bool   `json:"s,omitempty"`
 	Missing bool   `json:"x,omitempty"`
+	// The picture or video's width and height as shown (mediashape.go),
+	// so other apps keep its space before downloading it. omitempty: apps
+	// from before just don't see them.
+	W int `json:"w,omitempty"`
+	H int `json:"h,omitempty"`
 }
 
 type textImport struct {

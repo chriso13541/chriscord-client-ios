@@ -343,6 +343,8 @@ type attachment struct {
 	Size      int64  `json:"size"`
 	Encrypted bool   `json:"encrypted"`
 	Missing   bool   `json:"missing"`
+	Width     int    `json:"width,omitempty"` // as shown, if the sender said
+	Height    int    `json:"height,omitempty"`
 }
 
 type replyPreview struct {
@@ -376,7 +378,7 @@ func (e *e2eState) open(w wireMessage) message {
 	}
 	if p != nil && len(p.A) > 0 {
 		for _, f := range p.A {
-			m.Attachments = append(m.Attachments, attachment{ID: e.c.registerFile(f), Name: f.Name, Mime: f.Mime, Size: f.Size, Encrypted: true, Missing: f.Missing})
+			m.Attachments = append(m.Attachments, attachment{ID: e.c.registerFile(f), Name: f.Name, Mime: f.Mime, Size: f.Size, Encrypted: true, Missing: f.Missing, Width: f.W, Height: f.H})
 		}
 	} else {
 		for _, a := range w.Attachments {
