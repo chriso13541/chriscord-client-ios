@@ -262,7 +262,7 @@ func (rc *rosterClient) integrateLocked(fresh []RosterEntry, lastSeq int64) {
 			case rc.pin.Applied > len(rc.entries):
 				why = fmt.Sprintf("is missing changes this phone has already seen (it has %d, this phone had %d)", len(rc.entries), rc.pin.Applied)
 			case rc.pin.Head != "" && headPrefix(r.Head) != rc.pin.Head:
-				if rc.pin.Rules < rosterRules {
+				if rc.pin.Rules < rosterRulesHeads {
 					// Worked out under older rules, which could differ from
 					// app to app (roster.go: checkedSigners).
 					log.Printf("roster: the member list's code is %s under this version's rules (was %s here) — taking it", headPrefix(r.Head), rc.pin.Head)
@@ -296,7 +296,10 @@ func (rc *rosterClient) integrateLocked(fresh []RosterEntry, lastSeq int64) {
 	rc.pin.Applied = rc.r.Applied + len(rc.r.Rejected)
 	rc.pin.Head = headPrefix(rc.r.Head)
 	if rc.pin.Rules < rosterRules {
-		rc.pin.Rules, rc.pin.RulesAt = rosterRules, time.Now().Unix()
+		if rc.pin.Rules < rosterRulesHeads {
+			rc.pin.RulesAt = time.Now().Unix()
+		}
+		rc.pin.Rules = rosterRules
 	}
 	rc.savePin(rc.scope, rc.pin)
 }

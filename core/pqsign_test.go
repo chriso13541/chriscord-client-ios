@@ -315,6 +315,79 @@ func TestRosterSameOnEveryApp(t *testing.T) {
 	}
 }
 
+// A quantum-safe-only list (opPQOnly): from that entry on, a signature
+// counts only with an ML-DSA one checked against the key the list has for
+// the signer — the same on every app, pinned or not.
+func TestRosterQuantumSafeOnly(t *testing.T) {
+	owner, friend, extra := newRK(), newRK(), newRK()
+	policy := RosterPolicy{Approvers: "owner", Need: "1"}
+	start := newRosterOp("", owner.hex, opStart)
+	start.Policy = &policy
+	start.Members = []RosterMember{rosterMemberOf(owner), rosterMemberOf(friend), rosterMemberOf(extra)}
+	start.Managers = []string{friend.hex}
+	start.Access = []RosterAccess{{Board: "g", All: true}}
+	s0, _ := makeRosterEntry(start, owner.priv)
+	id := start.ID
+	mk := func(by rk, op string, board string, remove string) RosterEntry {
+		o := newRosterOp(id, by.hex, op)
+		if board != "" {
+			o.Board, o.Remove = board, []string{remove}
+		}
+		e, _ := makeRosterEntry(o, by.priv)
+		return e
+	}
+	noKey := func(e RosterEntry) RosterEntry { // an app from before pqk
+		e.Sigs = append([]RosterSig(nil), e.Sigs...)
+		for i := range e.Sigs {
+			e.Sigs[i].PQKey, e.Sigs[i].PQBind = "", ""
+		}
+		return e
+	}
+	log := []RosterEntry{s0,
+		stripPQ(noKey(mk(owner, opPQOnly, "", ""))),   // #1 Ed25519 only: can't turn it on
+		mk(owner, opPQOnly, "", ""),                   // #2 on
+		mk(owner, opPQOnly, "", ""),                   // #3 already on
+		noKey(mk(friend, opAccess, "g", extra.hex)),   // #4 no key in the list for them yet
+		mk(friend, opAccess, "g", extra.hex),          // #5 with their key: goes in
+		noKey(mk(friend, opAccess, "g", owner.hex)),   // #6 the list has their key now: goes in
+		stripPQ(mk(owner, opAccess, "g", friend.hex)), // #7 Ed25519 only: refused
+	}
+	want := map[int]bool{1: true, 3: true, 4: true, 7: true}
+	heads := map[string]bool{}
+	for _, pinned := range []bool{true, false} {
+		resetPQ(t, true)
+		if pinned {
+			pinFor(t, owner)
+			pinFor(t, friend)
+		}
+		r, err := BuildRoster(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.Strict || len(r.Rejected) != len(want) {
+			t.Fatalf("pinned=%v: strict=%v %v", pinned, r.Strict, r.Rejected)
+		}
+		for _, x := range r.Rejected {
+			if !want[x.Index] {
+				t.Fatalf("pinned=%v: #%d refused: %s", pinned, x.Index, x.Why)
+			}
+		}
+		heads[headPrefix(r.Head)] = true
+	}
+	if len(heads) != 1 {
+		t.Fatal("pinned and unpinned apps disagree")
+	}
+
+	// Someone else's ML-DSA key passed off as the owner's: refused.
+	e := mk(owner, opAccess, "g", friend.hex)
+	other := mk(extra, opAccess, "g", friend.hex)
+	e.Sigs[0].PQKey = other.Sigs[0].PQKey
+	r, _ := BuildRoster(append(log, e))
+	if last := r.Rejected[len(r.Rejected)-1]; last.Index != len(log) {
+		t.Fatalf("a swapped ML-DSA key went in: %v", r.Rejected)
+	}
+}
+
 func addOp(by, who rk) RosterOp {
 	op := newRosterOp("", by.hex, opAdd)
 	op.Key, op.Kind = who.hex, kindMember
