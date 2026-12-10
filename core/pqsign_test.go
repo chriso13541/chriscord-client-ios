@@ -255,6 +255,66 @@ func TestRosterPQ(t *testing.T) {
 	_ = m1
 }
 
+// Two apps — the same account's phone and desktop, say — one of which has
+// pinned a manager's ML-DSA key and one that hasn't yet, work the same log
+// out the same way: an entry from that manager's older app (Ed25519 only)
+// goes in on both or on neither. Under the old rules (pqRosterFrom) it went
+// in on one only, and the two showed different list codes — the music bot
+// taken off and put back, with every manager's app taking it off.
+func TestRosterSameOnEveryApp(t *testing.T) {
+	owner, friend, bot, extra := newRK(), newRK(), newRK(), newRK()
+	policy := RosterPolicy{Approvers: "owner", Need: "1"}
+	start := newRosterOp("", owner.hex, opStart)
+	start.Policy = &policy
+	start.Members = []RosterMember{rosterMemberOf(owner), rosterMemberOf(friend), rosterMemberOf(extra), {Key: bot.hex, Kind: kindPlugin}}
+	start.Managers = []string{friend.hex}
+	s0, _ := makeRosterEntry(start, owner.priv)
+	id := start.ID
+	entry := func(by rk, op string, key string, kind string) RosterEntry {
+		o := newRosterOp(id, by.hex, op)
+		o.Key, o.Kind = key, kind
+		e, _ := makeRosterEntry(o, by.priv)
+		return e
+	}
+	log := []RosterEntry{s0,
+		stripPQ(entry(friend, opRemove, bot.hex, "")), // the friend's older app
+		entry(owner, opRemove, bot.hex, ""),
+		entry(owner, opAdd, bot.hex, kindPlugin),
+	}
+
+	heads := map[string]bool{}
+	for _, pinned := range []bool{true, false} {
+		resetPQ(t, true)
+		notePQRosterFrom(id, 1) // where the old rules started requiring it
+		pinFor(t, owner)
+		if pinned {
+			pinFor(t, friend)
+		}
+		r, err := BuildRoster(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		heads[headPrefix(r.Head)] = true
+	}
+	if len(heads) != 1 {
+		t.Fatalf("the same log gave %d different list codes", len(heads))
+	}
+
+	// Once the friend has signed both ways in the list, an Ed25519-only
+	// entry of theirs is refused — on every app, pinned or not.
+	log = append(log, entry(friend, opRemove, bot.hex, ""), stripPQ(entry(friend, opRemove, extra.hex, "")))
+	for _, pinned := range []bool{true, false} {
+		resetPQ(t, true)
+		if pinned {
+			pinFor(t, friend)
+		}
+		r, _ := BuildRoster(log)
+		if n := len(r.Rejected); n != 2 { // the second take-off, and this one
+			t.Fatalf("pinned=%v: %d refused (%v)", pinned, n, r.Rejected)
+		}
+	}
+}
+
 func addOp(by, who rk) RosterOp {
 	op := newRosterOp("", by.hex, opAdd)
 	op.Key, op.Kind = who.hex, kindMember
