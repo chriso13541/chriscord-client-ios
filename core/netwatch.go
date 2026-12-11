@@ -107,8 +107,9 @@ func (c *Client) NetworkChanged(iface string) {
 	go c.checkAfterNetworkChange()
 }
 
-// checkAfterNetworkChange pings the server connection: if it's still
-// alive, it stays (and the call is checked); if not, it's closed now.
+// checkAfterNetworkChange pings the server connections — the one on screen
+// and, with a call on another server, the call's (calllink.go): one that's
+// still alive stays, one that isn't is closed now. Then the call is checked.
 func (c *Client) checkAfterNetworkChange() {
 	if !c.probing.CompareAndSwap(false, true) {
 		return
@@ -117,36 +118,60 @@ func (c *Client) checkAfterNetworkChange() {
 
 	c.mu.Lock()
 	conn := c.ws
+	l := c.link
+	var lconn *websocket.Conn
+	if l != nil {
+		lconn = l.ws
+	}
 	c.mu.Unlock()
-	if conn == nil {
+	if conn == nil && lconn == nil {
 		return // not connected: the app's reconnecting already
 	}
+	// Both pinged at once, then both waited for together.
+	ping := func(cn *websocket.Conn) bool {
+		if cn == nil {
+			return false
+		}
+		c.writeMu.Lock()
+		err := cn.WriteControl(websocket.PingMessage, nil, time.Now().Add(2*time.Second))
+		c.writeMu.Unlock()
+		return err == nil
+	}
+	var linkBefore int64
+	if l != nil {
+		linkBefore = l.seen.Load()
+	}
 	before := c.wsSeen.Load()
-	c.writeMu.Lock()
-	err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(2*time.Second))
-	c.writeMu.Unlock()
-	alive := false
-	if err == nil {
-		for end := time.Now().Add(networkProbeWait); time.Now().Before(end); {
-			time.Sleep(100 * time.Millisecond)
-			if c.wsSeen.Load() != before {
-				alive = true
-				break
-			}
+	mainSent, linkSent := ping(conn), ping(lconn)
+	mainAlive, linkAlive := false, false
+	for end := time.Now().Add(networkProbeWait); time.Now().Before(end); {
+		time.Sleep(100 * time.Millisecond)
+		if mainSent && c.wsSeen.Load() != before {
+			mainAlive = true
+		}
+		if linkSent && l.seen.Load() != linkBefore {
+			linkAlive = true
+		}
+		if (conn == nil || mainAlive) && (lconn == nil || linkAlive) {
+			break
 		}
 	}
+
 	c.mu.Lock()
-	still := c.ws == conn
+	mainStill := conn != nil && c.ws == conn
+	linkStill := lconn != nil && c.link == l && l.ws == lconn
 	c.mu.Unlock()
-	if !still {
-		return
-	}
-	if !alive {
+	if mainStill && !mainAlive {
 		log.Printf("network: the server connection didn't survive the change — reconnecting now")
 		conn.Close() // the reader ends and says "disconnected"; the app resumes at once
-		return
 	}
-	if c.voicePathGone() {
+	if linkStill && !linkAlive {
+		log.Printf("network: the call's server connection didn't survive the change — reconnecting it")
+		lconn.Close() // the reader ends; linkDropped gets it and the call back
+	}
+	// The call, if its connection made it through.
+	callOK := (lconn == nil && mainStill && mainAlive) || (linkStill && linkAlive)
+	if callOK && c.voicePathGone() {
 		log.Printf("network: the call was going out on the old network — rebuilding it")
 		c.emit("voice_restart", struct{}{})
 	}

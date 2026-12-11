@@ -63,7 +63,7 @@ func (c *Client) WatchScreen(user string, watch bool, height, fps int) error {
 	if watch && height > 0 && fps > 0 {
 		msg["height"], msg["fps"] = height, fps
 	}
-	if err := c.writeJSON(msg); err != nil {
+	if err := c.writeVoiceJSON(msg); err != nil {
 		return err
 	}
 	if watch {
@@ -79,7 +79,7 @@ func (c *Client) RequestScreenKeyframe(user string) error {
 	if board == "" {
 		return errors.New("not in a call")
 	}
-	return c.writeJSON(map[string]interface{}{"type": "voice_keyframe", "board_id": board, "target": user, "kind": "screen"})
+	return c.writeVoiceJSON(map[string]interface{}{"type": "voice_keyframe", "board_id": board, "target": user, "kind": "screen"})
 }
 
 // readScreen puts someone's screen share back into frames and hands them

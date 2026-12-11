@@ -70,6 +70,19 @@ private struct RailItem: View {
                         Spinner(size: 20, color: .white)
                     }
                 }
+                .overlay(alignment: .topTrailing) {
+                    // Your call's on this server (shown when you're
+                    // looking at another one).
+                    if store.call.away != nil, store.call.callDomain?.lowercased() == server.domain.lowercased() {
+                        Icon("volume_up", size: 12)
+                            .foregroundStyle(.white)
+                            .frame(width: 18, height: 18)
+                            .background(Color.ccGreen, in: Circle())
+                            .overlay(Circle().strokeBorder(store.palette.bgDarkest, lineWidth: 2))
+                            .offset(x: 3, y: -3)
+                            .accessibilityLabel("Your call")
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if store.isAutoJoin(server) {
                         Icon("bolt", size: 12)

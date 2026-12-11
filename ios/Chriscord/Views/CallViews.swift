@@ -130,21 +130,26 @@ struct MuteBadges: View {
     let user: String
     let status: PeerMute
     var size: CGFloat = 16
+    /// On the call screen: the call's server's server mutes (it may not be
+    /// the one on screen).
+    var onCall = false
     @Environment(ChatStore.self) private var store
 
     var body: some View {
         let call = store.call
+        let serverMuted = onCall ? call.callServerMuted : call.serverMuted
+        let serverDeafened = onCall ? call.callServerDeafened : call.serverDeafened
         HStack(spacing: 3) {
             if user != call.me, call.audio(user).muted {
                 Icon("volume_off", size: size).foregroundStyle(store.palette.textMuted)
                     .accessibilityLabel("Muted by you")
             }
-            if call.serverMuted.contains(user) {
+            if serverMuted.contains(user) {
                 Icon("mic_off", size: size).foregroundStyle(Color.ccRed.opacity(0.6))
             } else if status.muted || status.deafened {
                 Icon("mic_off", size: size).foregroundStyle(Color.ccRed)
             }
-            if call.serverDeafened.contains(user) {
+            if serverDeafened.contains(user) {
                 Icon("headset_off", size: size).foregroundStyle(Color.ccRed.opacity(0.6))
             } else if status.deafened {
                 Icon("headset_off", size: size).foregroundStyle(Color.ccRed)
@@ -294,18 +299,35 @@ struct CallScreen: View {
         return HStack(spacing: 10) {
             CircleButton(icon: "expand_more", label: "Shrink the call", size: 40, action: minimize)
             Button { showingEncryption = true } label: {
-                HStack(spacing: 4) {
-                    Text(call.boardName)
-                        .font(.title3.weight(.heavy))
-                        .foregroundStyle(p.textStrong)
-                        .lineLimit(1)
-                    Icon("chevron_right", size: 20).foregroundStyle(p.textMuted)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 4) {
+                        Text(call.boardName)
+                            .font(.title3.weight(.heavy))
+                            .foregroundStyle(p.textStrong)
+                            .lineLimit(1)
+                        Icon("chevron_right", size: 20).foregroundStyle(p.textMuted)
+                    }
+                    // The call's on another server than the one on screen.
+                    if call.away != nil, !call.callServerName.isEmpty {
+                        Text(call.callServerName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(p.textMuted)
+                            .lineLimit(1)
+                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(ChromePressStyle())
             .accessibilityHint("Shows the call's encryption")
             Spacer(minLength: 0)
+            if call.away != nil, let server = store.savedServer(call.callDomain) {
+                // Back to the call's server (its connection's still open:
+                // it comes straight back).
+                CircleButton(icon: "dns", label: "Go to \(server.name)", size: 40) {
+                    minimize()
+                    Task { _ = await store.switchServer(to: server) }
+                }
+            }
             NoiseButton()
             AudioRouteButton()
         }
@@ -365,7 +387,7 @@ struct CallScreen: View {
         // Everyone, then a tile for each screen being shared (as the
         // desktop's call shows them).
         let entries = people.map { CallEntry(user: $0, screen: false) }
-            + people.filter { $0 != call.me && call.screenOn.contains($0) }.map { CallEntry(user: $0, screen: true) }
+            + people.filter { $0 != call.me && call.callScreenOn.contains($0) }.map { CallEntry(user: $0, screen: true) }
         let gap: CGFloat = 14
         let alone = entries.count == 1
         let side = alone ? min(width - 64, 300) : (width - gap * 3) / 2
@@ -501,7 +523,7 @@ private struct ParticipantTile: View {
     var body: some View {
         let call = store.call
         let talking = call.speaking.contains(user)
-        let st = call.status(user)
+        let st = call.callStatus(user)
         let peer = call.encryption.peers.first { $0.user == user }
         let tile = call.tileColor(user)
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -523,8 +545,8 @@ private struct ParticipantTile: View {
                     AvatarView(username: user, size: 18)
                     Text(user == call.me ? "\(store.displayName(user)) (you)" : store.displayName(user))
                         .lineLimit(1)
-                    if call.screenOn.contains(user) { LivePill() }
-                    MuteBadges(user: user, status: st, size: 15)
+                    if call.callScreenOn.contains(user) { LivePill() }
+                    MuteBadges(user: user, status: st, size: 15, onCall: true)
                 }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.white)
@@ -538,11 +560,11 @@ private struct ParticipantTile: View {
         .overlay(shape.strokeBorder(Color.ccGreen, lineWidth: talking ? 2.5 : 0))
         .animation(.easeOut(duration: 0.15), value: talking)
         .contentShape(shape)
-        .onLongPressGesture(minimumDuration: 0.4) { call.openMenu(for: user) }
+        .onLongPressGesture(minimumDuration: 0.4) { call.openMenu(for: user, fromCall: true) }
         .task(id: user) { await call.loadTint(user) }
         .accessibilityElement(children: .combine)
         .accessibilityValue(talking ? "talking" : (st.deafened ? "deafened" : (st.muted ? "muted" : "")))
-        .accessibilityAction(named: "Options") { call.openMenu(for: user) }
+        .accessibilityAction(named: "Options") { call.openMenu(for: user, fromCall: true) }
     }
 }
 
@@ -979,7 +1001,7 @@ struct CallUserSheet: View {
         let p = store.palette
         let me = user == call.me
         let mod = call.canModerate(user)
-        let inVoice = call.channels.values.contains { $0.contains(user) }
+        let inVoice = (call.menuFromCall ? call.callChannels : call.channels).values.contains { $0.contains(user) }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 AvatarView(username: user, size: 52)

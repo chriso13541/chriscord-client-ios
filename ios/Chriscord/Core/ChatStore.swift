@@ -432,6 +432,7 @@ final class ChatStore {
         Keychain.deleteSeed()
         Self.clearOpenFiles()
         core.c.forgetAccount()
+        call.endLocal(sound: false) // every connection's closed, a call on another server's too
         resetServerState()
         connectedDomain = nil
         phase = .needsAccount
@@ -442,6 +443,7 @@ final class ChatStore {
         wantConnected = false
         Keychain.deleteSeed()
         core.c.disconnect()
+        call.endLocal(sound: false) // every connection's closed, a call on another server's too
         resetServerState()
         connectedDomain = nil
         phase = .locked(username: core.c.storedUsername())
@@ -947,6 +949,18 @@ final class ChatStore {
         servers = [SavedServer].decode(core.c.servers()) ?? []
     }
 
+    /// A saved server's name ("" if it isn't saved).
+    func serverName(_ domain: String?) -> String {
+        guard let d = domain?.lowercased() else { return "" }
+        return servers.first { $0.domain.lowercased() == d }?.name ?? ""
+    }
+
+    /// The saved server a call's on, to go back to it.
+    func savedServer(_ domain: String?) -> SavedServer? {
+        guard let d = domain?.lowercased() else { return nil }
+        return servers.first { $0.domain.lowercased() == d }
+    }
+
     /// Joins or rejoins a saved server (or a new address).
     func connect(to domain: String, serverKey: String = "") async throws {
         connecting = true
@@ -954,9 +968,15 @@ final class ChatStore {
         wantConnected = false
         reconnectTask?.cancel()
         connectedDomain = nil
-        resetServerState()
+        resetServerState(keepCall: true) // a call stays up on its own connection
         let core = self.core
-        try await background { try core.c.connect(domain, serverKey: serverKey) }
+        do {
+            try await background { try core.c.connect(domain, serverKey: serverKey) }
+        } catch {
+            call.syncWithCore()
+            throw error
+        }
+        call.syncWithCore()
         wantConnected = true
         connectedDomain = core.c.domain()
         username = core.c.username()
@@ -977,9 +997,15 @@ final class ChatStore {
         wantConnected = false
         reconnectTask?.cancel()
         connectedDomain = nil
-        resetServerState()
+        resetServerState(keepCall: true) // a call stays up on its own connection
         let core = self.core
-        try await background { try core.c.joinInvite(link) }
+        do {
+            try await background { try core.c.joinInvite(link) }
+        } catch {
+            call.syncWithCore()
+            throw error
+        }
+        call.syncWithCore()
         wantConnected = true
         connectedDomain = core.c.domain()
         username = core.c.username()
@@ -1002,6 +1028,7 @@ final class ChatStore {
     }
 
     func removeServer(_ s: SavedServer) {
+        if call.inCall, same(call.callDomain, s.domain) { call.leave() } // its call goes with it
         if same(connectedDomain, s.domain) { leaveServer() }
         if isAutoJoin(s) { setAutoJoin(s, false, quietly: true) }
         UserDefaults.standard.removeObject(forKey: placeKey("lastChannel:" + s.domain.lowercased()))
@@ -1011,9 +1038,11 @@ final class ChatStore {
 
     /// Disconnects (the desktop's ✕): you show as offline there, and the app
     /// won't rejoin it by itself next time (unless it's set to auto-join).
+    /// A call on it ends; a call on another server carries on.
     func leaveServer() {
         wantConnected = false
-        core.c.disconnect()
+        if call.inCall, call.away == nil { call.endLocal() } // core hangs it up as it leaves
+        core.c.leaveServer()
         resetServerState()
         connectedDomain = nil
         UserDefaults.standard.removeObject(forKey: placeKey("lastServer"))
@@ -1097,11 +1126,12 @@ final class ChatStore {
         rooms = [Room].decode(json) ?? []
     }
 
-    private func resetServerState() {
+    /// keepCall: opening another server — a call on this one stays up.
+    private func resetServerState(keepCall: Bool = false) {
         reconnectTask?.cancel()
         reconnectTask = nil
         reconnecting = false
-        call.serverGone()
+        if keepCall { call.leavingView() } else { call.serverGone() }
         AvatarCache.shared.clear()
         serverAppearance = nil
         serverBanner = nil
@@ -1649,7 +1679,8 @@ final class ChatStore {
             connectedDomain = nil
             UserDefaults.standard.removeObject(forKey: placeKey("lastServer"))
         case "disconnected":
-            if call.inCall { call.connection = "reconnecting" }
+            // (Only the server on screen's: a call on another server has its own connection.)
+            if call.inCall, call.away == nil { call.connection = "reconnecting" }
             if wantConnected { reconnecting = true }
             // In a call, also from the background (the call keeps the app awake).
             if wantConnected, let domain = connectedDomain,

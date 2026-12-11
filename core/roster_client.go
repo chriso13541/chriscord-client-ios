@@ -24,6 +24,7 @@ package chriscord
 //	          different one: keys go to nobody
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,6 +140,41 @@ func (rc *rosterClient) begin(domain, idHex string) {
 	go rc.refresh()
 }
 
+// get fetches from this list's server: the call's server for the link's
+// copy (calllink.go), else the one on screen.
+func (rc *rosterClient) get(path string, out interface{}) error {
+	if domain, token, ok := rc.c.linkAuth(rc); ok {
+		return doReq(context.Background(), "GET", normaliseHTTP(domain)+path, token, nil, out)
+	}
+	return rc.c.call("GET", path, nil, out)
+}
+
+// copyFrom makes rc the same list as from: the same server, entries and
+// checks, rebuilt from the entries rather than sharing from's (which goes
+// on to another server, or away). Used when a call's server moves on or
+// off screen (calllink.go), so the call's keys never wait on a fetch.
+func (rc *rosterClient) copyFrom(from *rosterClient) {
+	from.mu.Lock()
+	scope, lastSeq, state, problem := from.scope, from.lastSeq, from.state, from.problem
+	entries := append([]RosterEntry(nil), from.entries...)
+	from.mu.Unlock()
+
+	rc.mu.Lock()
+	rc.scope = scope
+	rc.entries, rc.lastSeq, rc.r = nil, 0, nil
+	rc.state, rc.problem = state, problem
+	rc.pin = nil
+	loading := scope == "" || state == rosterLoading
+	if !loading {
+		rc.pin = rc.loadPin(scope) // what from last saved for this list
+		rc.integrateLocked(entries, lastSeq)
+	}
+	rc.mu.Unlock()
+	if loading && scope != "" {
+		go rc.refresh() // from hadn't got it yet: fetch it here
+	}
+}
+
 // changed: the server says the list changed — fetch it soon.
 func (rc *rosterClient) changed() {
 	rc.mu.Lock()
@@ -191,7 +227,7 @@ func (rc *rosterClient) refreshOnce() {
 	var all []RosterEntry
 	for page := 0; page < 100; page++ {
 		var resp rosterResp
-		if err := rc.c.call("GET", fmt.Sprintf("/api/roster?after=%d", after), nil, &resp); err != nil {
+		if err := rc.get(fmt.Sprintf("/api/roster?after=%d", after), &resp); err != nil {
 			var h *httpError
 			if errors.As(err, &h) && h.code == 404 {
 				resp = rosterResp{}

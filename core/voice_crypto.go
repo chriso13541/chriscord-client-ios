@@ -99,7 +99,7 @@ type callCrypto struct {
 	transport func(v interface{}) error
 }
 
-func newCallCrypto(c *Client) *callCrypto { return &callCrypto{c: c, transport: c.writeJSON} }
+func newCallCrypto(c *Client) *callCrypto { return &callCrypto{c: c, transport: c.writeVoiceJSON} }
 
 type e2eeMsg struct {
 	BoardID string `json:"board_id"`
@@ -136,9 +136,14 @@ func newSendKey(kid uint32) (*sendKey, error) {
 	return &sendKey{kid: kid, raw: raw, aead: aead}, nil
 }
 
+// whoami: you, on the call's server (the link's while it's off screen —
+// calllink.go).
 func (cc *callCrypto) whoami() (me, domain string, id *identity) {
 	cc.c.mu.Lock()
 	defer cc.c.mu.Unlock()
+	if l := cc.c.link; l != nil {
+		return l.username, l.domain, cc.c.id
+	}
 	return cc.c.username, cc.c.domain, cc.c.id
 }
 
@@ -257,7 +262,7 @@ func (cc *callCrypto) helloLocked(priv ed25519.PrivateKey, reply bool) map[strin
 // someone the signed member list lets into this call (anyone else may
 // speak, but can't listen).
 func (cc *callCrypto) keyMsgLocked(user string, p *e2eePeer, k *sendKey) (outMsg, bool) {
-	if !cc.c.roster.allowsCall(p.identityHex, cc.board) {
+	if !cc.c.callRoster().allowsCall(p.identityHex, cc.board) {
 		return outMsg{}, false
 	}
 	box, err := wrapKey(cc.ephPriv, cc.ephPub, p.eph, p.kem, cc.board, cc.me, user, k.kid, k.raw)
@@ -425,7 +430,7 @@ func (cc *callCrypto) onHelloLocked(m *e2eeMsg) ([]outMsg, bool) {
 	isNew := p == nil || p.eph != ephArr || !bytes.Equal(p.kem.Bytes(), kemB) || p.identityHex != idHex
 	if isNew {
 		p = &e2eePeer{identity: identity, identityHex: idHex, eph: ephArr, kem: kem}
-		p.changed = !cc.c.pinCallIdentity(cc.domain, m.From, idHex) && !cc.c.roster.isAutomated(idHex)
+		p.changed = !cc.c.pinCallIdentity(cc.domain, m.From, idHex) && !cc.c.callRoster().isAutomated(idHex)
 		if p.changed {
 			log.Printf("e2ee: WARNING: %s's identity key is different from the one seen before", m.From)
 		}
@@ -634,7 +639,7 @@ func (cc *callCrypto) snapshot() e2eeState {
 		return st
 	}
 	st.Active = true
-	st.NoKeys = cc.c.roster.whyNoKeys()
+	st.NoKeys = cc.c.callRoster().whyNoKeys()
 	members := map[string]string{cc.me: cc.myIDHex}
 	for u, since := range cc.roster {
 		p := cc.peers[u]
@@ -644,11 +649,11 @@ func (cc *callCrypto) snapshot() e2eeState {
 			s = "unsupported"
 		case p != nil && p.changed:
 			s = "changed"
-		case p != nil && cc.c.roster.isAutomated(p.identityHex) && len(p.keys) > 0:
+		case p != nil && cc.c.callRoster().isAutomated(p.identityHex) && len(p.keys) > 0:
 			s = "playonly"
-		case p != nil && cc.c.roster.isAutomated(p.identityHex):
+		case p != nil && cc.c.callRoster().isAutomated(p.identityHex):
 			s = "waiting"
-		case p != nil && !cc.c.roster.allowsCall(p.identityHex, cc.board):
+		case p != nil && !cc.c.callRoster().allowsCall(p.identityHex, cc.board):
 			s = "unapproved"
 		case p != nil && len(p.keys) > 0:
 			s = "ok"

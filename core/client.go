@@ -51,12 +51,18 @@ import (
 //	emojis / stickers {}                the server's custom ones changed: reload them
 //	cloud_approval {"email","expires_in"} or {}  (during CloudSignIn)
 //	plugin        a plugin's answer, notice or update (plugins.go)
-//	disconnected  {}
+//	disconnected  {}                    the server on screen's connection went
+//
+// voice_state, voice_speaking, voice_mute_state and voice_status_snapshot
+// also carry "domain" (the server they're about) and "away" (true: the
+// call's server while another one's on screen — calllink.go).
 type EventHandler interface {
 	OnEvent(kind string, payload string)
 }
 
-// Client is one signed-in account, connected to at most one server at a time.
+// Client is one signed-in account. It shows one server at a time (ws), and
+// keeps a second connection only for a call on another server (link,
+// calllink.go) — never more than two.
 type Client struct {
 	dataDir string
 
@@ -70,6 +76,10 @@ type Client struct {
 	token    string
 	username string
 	current  string // board on screen
+
+	// The call's server while the app shows a different one (calllink.go);
+	// nil when there's no call, or it's on ws.
+	link *callLink
 
 	e2      *e2eState
 	files   fileRegistry
@@ -452,10 +462,19 @@ func (c *Client) connectLocked(domain, serverKey, invite string) error {
 	if id == nil {
 		return errors.New("unlock your account first")
 	}
+	// The call's server, while it's off screen: its connection's still
+	// open, so it just comes back on screen (calllink.go).
+	if c.takeBackLink(id, domain) {
+		return nil
+	}
 	c.mu.Lock()
 	prev := c.domain
 	c.mu.Unlock()
-	c.Disconnect()
+	// Leaving the server on screen: a call on it stays up as the link,
+	// anything else is closed.
+	if !c.detachCall(domain) {
+		c.closeMain(false)
+	}
 
 	if !strings.Contains(domain, "://") {
 		resolved, err := c.ResolveServerAddress(domain)
@@ -577,8 +596,10 @@ func (c *Client) attach(id *identity, prev, domain, token, username string, conn
 	c.mu.Unlock()
 	c.e2.reset(domain + "|" + id.idHex) // the same server and account keeps its keys
 	c.hist.begin(domain, id)
-	if serverKeyOf(prev) != serverKeyOf(domain) {
-		c.callKeys.forget() // a different server: its calls are nothing to do with this one
+	if serverKeyOf(prev) != serverKeyOf(domain) && !c.hasLink() {
+		// A different server: its calls are nothing to do with this one.
+		// (Not with a call on the link: that call carries on.)
+		c.callKeys.forget()
 	}
 	c.roster.begin(domain, id.idHex)
 	c.presenceReset()
@@ -607,7 +628,7 @@ func (c *Client) Resume(domain string) error {
 	if token == "" || cur == "" || serverKeyOf(cur) != serverKeyOf(domain) {
 		return c.connectLocked(domain, "", "")
 	}
-	c.Disconnect()
+	c.closeMain(false) // a call on another server (the link) carries on
 
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
@@ -632,16 +653,15 @@ func (c *Client) Resume(domain string) error {
 	return nil
 }
 
-// Disconnect closes the connection (keeps the account unlocked). A call
-// goes with it: the server takes us out of it when the socket closes.
+// Disconnect closes every server connection (keeps the account unlocked):
+// the server on screen and, if the call's on another one, that too. A call
+// goes with it. (LeaveServer closes just the server on screen.)
 func (c *Client) Disconnect() {
-	c.stopVoice()
-	c.mu.Lock()
-	conn := c.ws
-	c.ws = nil
-	c.mu.Unlock()
-	if conn != nil {
-		conn.Close()
+	c.closeMain(false)
+	if c.hasLink() {
+		c.stopVoice()
+		c.callKeys.end()
+		c.closeLink(true)
 	}
 }
 
@@ -836,7 +856,11 @@ type serverMsg struct {
 func (c *Client) reader(conn *websocket.Conn, first []byte) {
 	alive := func() {
 		_ = conn.SetReadDeadline(time.Now().Add(wsDeadAfter))
-		c.wsSeen.Store(time.Now().UnixNano())
+		if l := c.linkFor(conn); l != nil {
+			l.seen.Store(time.Now().UnixNano()) // the call's server (calllink.go)
+		} else {
+			c.wsSeen.Store(time.Now().UnixNano())
+		}
 	}
 	alive()
 	conn.SetPongHandler(func(string) error { alive(); return nil })
@@ -869,16 +893,26 @@ func (c *Client) reader(conn *websocket.Conn, first []byte) {
 		if mine {
 			c.ws = nil
 		}
+		var lost *callLink // the call's server's connection, gone by itself
+		if c.link != nil && c.link.ws == conn {
+			lost = c.link
+		}
+		away := c.link != nil
 		c.mu.Unlock()
 		conn.Close()
 		if mine { // not when Disconnect or a new Connect closed it on purpose
-			c.stopVoice() // the server has taken us out of any call
+			if !away {
+				c.stopVoice() // the server has taken us out of any call
+			}
 			c.emit("disconnected", struct{}{})
+		}
+		if lost != nil {
+			go c.linkDropped(lost) // get it back, and the call (calllink.go)
 		}
 	}()
 
 	if first != nil {
-		c.dispatch(first)
+		c.dispatchFrom(conn, first)
 	}
 	for {
 		_, raw, err := conn.ReadMessage()
@@ -886,8 +920,18 @@ func (c *Client) reader(conn *websocket.Conn, first []byte) {
 			return
 		}
 		alive()
-		c.dispatch(raw)
+		c.dispatchFrom(conn, raw)
 	}
+}
+
+// dispatchFrom: the call's server's messages while it's off screen go to
+// dispatchLink (calllink.go), everything else to dispatch.
+func (c *Client) dispatchFrom(conn *websocket.Conn, raw []byte) {
+	if l := c.linkFor(conn); l != nil {
+		c.dispatchLink(l, raw)
+		return
+	}
+	c.dispatch(raw)
 }
 
 // dispatch handles one message from the server.
@@ -900,13 +944,15 @@ func (c *Client) dispatch(raw []byte) {
 			Type string `json:"type"`
 		}
 		if json.Unmarshal(raw, &head) == nil && head.Type == "voice_e2ee" {
-			c.callKeys.handleMessage(raw)
+			if !c.hasLink() { // with a link, the call's keys come over it
+				c.callKeys.handleMessage(raw)
+			}
 		} else if head.Type != "" {
 			c.pluginEvent(head.Type, raw)
 		}
 		return
 	}
-	if c.handleVoice(m.Type, &m, raw) {
+	if c.handleVoice(m.Type, &m, raw, nil) {
 		return
 	}
 	if c.pluginEvent(m.Type, raw) {

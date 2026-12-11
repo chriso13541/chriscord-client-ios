@@ -161,6 +161,16 @@ enum StreamQuality: String, CaseIterable, Identifiable {
     }
 }
 
+/// One server's voice channels, as its voice_state says.
+struct VoiceSnapshot {
+    var channels: [String: [String]] = [:]
+    var reconnecting: [String: [String]] = [:]
+    var muteStates: [String: PeerMute] = [:]
+    var serverMuted: Set<String> = []
+    var serverDeafened: Set<String> = []
+    var screenOn: Set<String> = []
+}
+
 /// Calls: who's in which voice channel on the server, and the one this
 /// phone is in. Like the desktop, mute and deafen stay as you left them,
 /// for the next call.
@@ -257,6 +267,53 @@ final class CallStore {
     private(set) var pendingJoin: Board?
 
     var inCall: Bool { boardID != nil }
+
+    // MARK: The call on another server
+    //
+    // channels, reconnecting, muteStates, serverMuted, serverDeafened and
+    // screenOn above are always the server on screen's (its channel list
+    // shows them). When you open another server during a call, the call
+    // stays up on its own connection (core/calllink.go) and its server's
+    // voice state goes in `away` instead; the call* values below read
+    // whichever one the call is on.
+
+    /// The server the call's on (nil: no call).
+    var callDomain: String?
+    /// Its name, for the call screen while you're looking at another one.
+    var callServerName = ""
+    /// Your username there.
+    @ObservationIgnored private var callMe = ""
+    /// The call's server's voice state while another server's on screen
+    /// (nil: the call's on the server on screen, or there's no call).
+    var away: VoiceSnapshot?
+    /// The open menu came from the call screen (not the channel list).
+    var menuFromCall = false
+
+    var callChannels: [String: [String]] { away?.channels ?? channels }
+    var callReconnecting: [String: [String]] { away?.reconnecting ?? reconnecting }
+    var callScreenOn: Set<String> { away?.screenOn ?? screenOn }
+    var callServerMuted: Set<String> { away?.serverMuted ?? serverMuted }
+    var callServerDeafened: Set<String> { away?.serverDeafened ?? serverDeafened }
+
+    /// Someone's mute and deafen in the call (the call screen's tiles).
+    func callStatus(_ user: String) -> PeerMute {
+        if user == me, inCall { return PeerMute(muted: muted || deafened, deafened: deafened) }
+        return (away?.muteStates ?? muteStates)[user] ?? PeerMute(muted: false, deafened: false)
+    }
+
+    private var viewSnapshot: VoiceSnapshot {
+        VoiceSnapshot(channels: channels, reconnecting: reconnecting, muteStates: muteStates,
+                      serverMuted: serverMuted, serverDeafened: serverDeafened, screenOn: screenOn)
+    }
+
+    private func clearView() {
+        channels = [:]
+        reconnecting = [:]
+        muteStates = [:]
+        serverMuted = []
+        screenOn = []
+        serverDeafened = []
+    }
 
     @ObservationIgnored let engine = VoiceEngine()
     @ObservationIgnored let streamVideo = StreamVideo()
@@ -474,8 +531,9 @@ final class CallStore {
 
     // MARK: - Per-person settings
 
-    func openMenu(for user: String) {
+    func openMenu(for user: String, fromCall: Bool = false) {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        menuFromCall = fromCall
         menuUser = user
     }
 
@@ -533,6 +591,10 @@ final class CallStore {
 
     /// What moderation you're offered for them (and the server allows).
     func canModerate(_ user: String) -> (mute: Bool, deafen: Bool, move: Bool) {
+        // From the call screen while the call's on another server: your
+        // roles and the moderation messages would be the server on
+        // screen's, not the call's. Open the call's server to moderate.
+        if menuFromCall, away != nil { return (false, false, false) }
         guard let chat, chat.permsV2, chat.outranks(user) else { return (false, false, false) }
         return (chat.can(Perm.muteMembers), chat.can(Perm.deafenMembers), chat.can(Perm.moveMembers))
     }
@@ -561,12 +623,16 @@ final class CallStore {
         }
     }
 
-    var me: String { chat?.username ?? "" }
+    /// You: on the call's server while it's off screen, else on the one on screen.
+    var me: String {
+        if away != nil, !callMe.isEmpty { return callMe }
+        return chat?.username ?? ""
+    }
 
     /// Everyone in this call, you first, then by name.
     var participants: [String] {
         guard let b = boardID else { return [] }
-        var list = (channels[b] ?? []).filter { $0 != me }
+        var list = (callChannels[b] ?? []).filter { $0 != me }
         list.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         return [me] + list
     }
@@ -676,6 +742,11 @@ final class CallStore {
         engine.deafened = deafened
         boardID = board.id
         boardName = board.name
+        // Calls are joined on the server on screen.
+        callDomain = chat?.connectedDomain
+        callServerName = chat?.serverName(callDomain) ?? ""
+        callMe = chat?.username ?? ""
+        away = nil
         connection = "connecting"
         speaking = []
         lastSpeaker = nil
@@ -753,6 +824,10 @@ final class CallStore {
         inputLevel = -100
         inputOpen = false
         boardID = nil
+        callDomain = nil
+        callServerName = ""
+        callMe = ""
+        away = nil
         connection = ""
         speaking = []
         lastSpeaker = nil
@@ -762,21 +837,35 @@ final class CallStore {
         if let user = watching { stopWatching(user, tellServer: false) }
     }
 
-    /// Off the server altogether (left it, switched, signed out).
+    /// Off the server on screen (left it, kicked, signed out). A call on
+    /// it ends; a call on another server carries on.
     func serverGone() {
-        endLocal(sound: inCall)
-        channels = [:]
-        reconnecting = [:]
-        muteStates = [:]
-        serverMuted = []
-        screenOn = []
-        serverDeafened = []
+        if away == nil { endLocal(sound: inCall) }
+        clearView()
+    }
+
+    /// After opening a server: if the call was meant to stay up on its own
+    /// connection but core couldn't keep it (its server's connection was
+    /// already down, say), it's over — say so rather than show a dead call.
+    func syncWithCore() {
+        guard inCall, away != nil, !core.c.callIsAway() else { return }
+        endLocal(sound: true)
+        chat?.notice = "Your call ended when you switched servers"
+    }
+
+    /// Opening another server. A call on the one on screen stays up (core
+    /// keeps its connection): its voice state moves to `away` until the
+    /// call's server sends its own.
+    func leavingView() {
+        if inCall, away == nil { away = viewSnapshot }
+        clearView()
     }
 
     /// The connection to the server came back: the server took us out of
     /// the call when it went, so join it again.
     func serverReconnected() {
-        guard let b = boardID else { return }
+        // A call on another server has its own connection (core gets it back).
+        guard let b = boardID, away == nil else { return }
         reconnectTask?.cancel() // a rebuild started before the server connection went: this replaces it
         connection = "reconnecting"
         let core = self.core, others = othersJSON(b), m = muted || deafened, d = deafened
@@ -798,7 +887,7 @@ final class CallStore {
     }
 
     private func othersJSON(_ board: String) -> String {
-        let others = (channels[board] ?? []).filter { $0 != me }
+        let others = (callChannels[board] ?? []).filter { $0 != me }
         return (try? String(data: JSONEncoder().encode(others), encoding: .utf8)) ?? "[]"
     }
 
@@ -871,8 +960,11 @@ final class CallStore {
         var serverMuted: [String]?
         var serverDeafened: [String]?
         var screenOn: [String]?
+        /// Which server, and whether it's the call's while another's on screen.
+        var domain: String?
+        var away: Bool?
         enum CodingKeys: String, CodingKey {
-            case channels, reconnecting
+            case channels, reconnecting, domain, away
             case screenOn = "screen_on"
             case muteStates = "mute_states"
             case serverMuted = "server_muted"
@@ -884,18 +976,26 @@ final class CallStore {
         var boardID: String
         var username: String
         var speaking: Bool
-        enum CodingKeys: String, CodingKey { case username, speaking; case boardID = "board_id" }
+        var away: Bool?
+        enum CodingKeys: String, CodingKey { case username, speaking, away; case boardID = "board_id" }
     }
 
     private struct MuteEvent: Decodable {
         var username: String
         var muted: Bool
         var deafened: Bool
+        var away: Bool?
     }
 
     private struct SnapshotEvent: Decodable {
         struct Entry: Decodable { var username: String; var muted: Bool; var deafened: Bool }
         var statuses: [Entry]
+        var away: Bool?
+    }
+
+    private func same(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return false }
+        return a.lowercased() == b.lowercased()
     }
 
     /// true if it was a call event.
@@ -903,27 +1003,43 @@ final class CallStore {
         switch kind {
         case "voice_state":
             guard let s = StateEvent.decode(payload) else { return true }
-            let before = boardID.map { Set(channels[$0] ?? []) } ?? []
+            let fresh = VoiceSnapshot(channels: s.channels ?? [:], reconnecting: s.reconnecting ?? [:],
+                                      muteStates: s.muteStates ?? [:], serverMuted: Set(s.serverMuted ?? []),
+                                      serverDeafened: Set(s.serverDeafened ?? []), screenOn: Set(s.screenOn ?? []))
+            // Whose state is it? The call's server's while it's off screen
+            // ("away"), else the server on screen's — which is the call's
+            // too when the call's on it, or it's just come back on screen.
+            let isAway = s.away ?? false
+            if !isAway, away != nil, same(s.domain, callDomain) { away = nil } // the call's server, on screen again
+            let callSide = inCall && (isAway || away == nil)
+            let before = boardID.map { Set(callChannels[$0] ?? []) } ?? []
             // For the sounds: who's there counting people reconnecting (a
             // phone changing networks isn't leaving and joining), and who
             // was sharing.
-            let wasHere = boardID.map { before.union(reconnecting[$0] ?? []) } ?? []
-            let wasSharing = screenOn
-            channels = s.channels ?? [:]
-            reconnecting = s.reconnecting ?? [:]
-            if let m = s.muteStates { muteStates.merge(m) { _, new in new } }
-            serverMuted = Set(s.serverMuted ?? [])
-            serverDeafened = Set(s.serverDeafened ?? [])
-            let screens = Set(s.screenOn ?? [])
-            if screens != screenOn { print("screen: sharing now: \(screens.sorted()) (was \(screenOn.sorted()))") }
-            screenOn = screens
+            let wasHere = boardID.map { before.union(callReconnecting[$0] ?? []) } ?? []
+            let wasSharing = callScreenOn
+            if isAway {
+                guard inCall else { return true }
+                var a = fresh
+                if let m = s.muteStates { a.muteStates = (away?.muteStates ?? [:]).merging(m) { _, new in new } }
+                away = a
+            } else {
+                channels = fresh.channels
+                reconnecting = fresh.reconnecting
+                if let m = s.muteStates { muteStates.merge(m) { _, new in new } }
+                serverMuted = fresh.serverMuted
+                serverDeafened = fresh.serverDeafened
+                if fresh.screenOn != screenOn { print("screen: sharing now: \(fresh.screenOn.sorted()) (was \(screenOn.sorted()))") }
+                screenOn = fresh.screenOn
+            }
+            guard callSide else { return true }
             // The share you're watching ended (or they left).
-            if let w = watching, !screenOn.contains(w) || !(channels[boardID ?? ""] ?? []).contains(w) {
+            if let w = watching, !callScreenOn.contains(w) || !(callChannels[boardID ?? ""] ?? []).contains(w) {
                 stopWatching(w, tellServer: false)
                 chat?.notice = "\(chat?.displayName(w) ?? w) stopped sharing their screen"
             }
             if let b = boardID {
-                let now = Set(channels[b] ?? [])
+                let now = Set(callChannels[b] ?? [])
                 for gone in before.subtracting(now) where gone != me {
                     engine.forget(gone)
                     speaking.remove(gone)
@@ -931,14 +1047,19 @@ final class CallStore {
                 callSounds(board: b, wasHere: wasHere, wasSharing: wasSharing)
             }
         case "voice_speaking":
-            guard let e = SpeakingEvent.decode(payload), e.boardID == boardID, e.username != me else { return true }
+            guard let e = SpeakingEvent.decode(payload), e.boardID == boardID, e.username != me,
+                  (e.away ?? false) == (away != nil) else { return true }
             setSpeaking(e.username, e.speaking)
         case "voice_mute_state":
             guard let e = MuteEvent.decode(payload) else { return true }
-            muteStates[e.username] = PeerMute(muted: e.muted, deafened: e.deafened)
+            let m = PeerMute(muted: e.muted, deafened: e.deafened)
+            if e.away ?? false { away?.muteStates[e.username] = m } else { muteStates[e.username] = m }
         case "voice_status_snapshot":
             guard let e = SnapshotEvent.decode(payload) else { return true }
-            for s in e.statuses { muteStates[s.username] = PeerMute(muted: s.muted, deafened: s.deafened) }
+            for st in e.statuses {
+                let m = PeerMute(muted: st.muted, deafened: st.deafened)
+                if e.away ?? false { away?.muteStates[st.username] = m } else { muteStates[st.username] = m }
+            }
         case "voice_connection":
             guard inCall, let d = [String: String].decode(payload), let state = d["state"] else { return true }
             connection = state
@@ -979,12 +1100,12 @@ final class CallStore {
     /// isn't "joining". People reconnecting still count as there.
     private func callSounds(board: String, wasHere: Set<String>, wasSharing: Set<String>) {
         guard wasHere.contains(me) else { return }
-        let here = Set(channels[board] ?? []).union(reconnecting[board] ?? [])
+        let here = Set(callChannels[board] ?? []).union(callReconnecting[board] ?? [])
         guard here.contains(me) else { return } // you're the one leaving
         let joined = here.subtracting(wasHere).subtracting([me])
         let left = wasHere.subtracting(here).subtracting([me])
-        let started = screenOn.subtracting(wasSharing).intersection(here).subtracting([me])
-        let stopped = wasSharing.subtracting(screenOn).intersection(wasHere).subtracting([me])
+        let started = callScreenOn.subtracting(wasSharing).intersection(here).subtracting([me])
+        let stopped = wasSharing.subtracting(callScreenOn).intersection(wasHere).subtracting([me])
         if !joined.isEmpty { engine.play("join") } else if !left.isEmpty { engine.play("leave") }
         if !started.isEmpty { engine.play("webcam_start") } else if !stopped.isEmpty { engine.play("webcam_stop") }
     }

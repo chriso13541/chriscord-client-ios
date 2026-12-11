@@ -123,13 +123,25 @@ type voiceMsg struct {
 }
 
 // handleVoice takes the server's voice messages (reader). true if it was one.
-func (c *Client) handleVoice(kind string, m *serverMsg, raw []byte) bool {
+// l is the link when the message came over it (the call's server while
+// another one's on screen — calllink.go), else nil.
+func (c *Client) handleVoice(kind string, m *serverMsg, raw []byte, l *callLink) bool {
 	switch kind {
 	case "voice_state", "voice_answer", "voice_ice", "voice_renegotiate", "voice_e2ee",
 		"voice_speaking", "voice_mute_state", "voice_status_snapshot",
 		"voice_removed", "voice_move", "voice_moved", "roster_changed":
 	default:
 		return false
+	}
+	away := l != nil
+	// The server on screen while the call's on the link: its voice
+	// messages are only for showing who's in its channels. Its call
+	// signalling is about calls this phone isn't in (one of yours on
+	// another device, say), and must never reach this call.
+	onCall := away || !c.hasLink()
+	domain := c.Domain()
+	if away {
+		domain = l.domain
 	}
 	var v voiceMsg
 	_ = json.Unmarshal(raw, &v)
@@ -138,47 +150,87 @@ func (c *Client) handleVoice(kind string, m *serverMsg, raw []byte) bool {
 		if len(v.ScreenOn) > 0 {
 			log.Printf("voice: state — sharing their screen: %v", v.ScreenOn)
 		}
-		c.callKeys.updateRoster(v.Channels)
+		if onCall {
+			c.callKeys.updateRoster(v.Channels)
+		}
 		c.emit("voice_state", map[string]interface{}{
 			"channels": orEmpty(v.Channels), "reconnecting": orEmpty(v.Reconnecting),
 			"mute_states": v.MuteStates, "server_muted": v.ServerMuted, "server_deafened": v.ServerDeafened,
 			"video_on": v.VideoOn, "screen_on": v.ScreenOn,
+			"domain": domain, "away": away,
 		})
 	case "voice_e2ee":
-		c.callKeys.handleMessage(raw)
+		if onCall {
+			c.callKeys.handleMessage(raw)
+		}
 	case "voice_answer":
-		c.voiceAnswer(v.SDP)
+		if onCall {
+			c.voiceAnswer(v.SDP)
+		}
 	case "voice_ice":
-		c.voiceICE(v.Candidate, v.SDPMid, v.SDPMLineIndex)
+		if onCall {
+			c.voiceICE(v.Candidate, v.SDPMid, v.SDPMLineIndex)
+		}
 	case "voice_renegotiate":
-		go c.voiceRenegotiate(v.SDP) // pion work: off the reader
+		if onCall {
+			go c.voiceRenegotiate(v.SDP) // pion work: off the reader
+		}
 	case "voice_speaking":
-		c.emit("voice_speaking", map[string]interface{}{"board_id": m.BoardID, "username": m.Username, "speaking": speakingOf(raw)})
+		c.emit("voice_speaking", map[string]interface{}{"board_id": m.BoardID, "username": m.Username, "speaking": speakingOf(raw),
+			"domain": domain, "away": away})
 	case "voice_mute_state":
-		c.emit("voice_mute_state", map[string]interface{}{"board_id": m.BoardID, "username": m.Username, "muted": v.Muted, "deafened": v.Deafened})
+		c.emit("voice_mute_state", map[string]interface{}{"board_id": m.BoardID, "username": m.Username, "muted": v.Muted, "deafened": v.Deafened,
+			"domain": domain, "away": away})
 	case "voice_status_snapshot":
 		st := v.Statuses
 		if len(st) == 0 {
 			st = json.RawMessage("[]")
 		}
-		c.emit("voice_status_snapshot", map[string]interface{}{"board_id": m.BoardID, "statuses": st})
+		c.emit("voice_status_snapshot", map[string]interface{}{"board_id": m.BoardID, "statuses": st,
+			"domain": domain, "away": away})
 	case "voice_removed":
+		if !onCall {
+			break
+		}
+		if away {
+			// (dispatchLink handles a move: the phone can't show that
+			// server's channels from here.)
+			why := m.Message
+			if why == "" {
+				why = "You were taken out of the call on " + c.serverLabel(l.domain) + "."
+			}
+			c.endAwayCall(why)
+			break
+		}
 		// No longer allowed in the call (a role or channel change).
 		c.stopVoice()
 		c.callKeys.end()
 		c.emit("voice_removed", map[string]string{"message": m.Message})
 	case "voice_move":
+		if !onCall {
+			break
+		}
 		// A moderator moved us: the app joins the other channel.
 		c.stopVoice()
 		c.callKeys.end()
 		c.emit("voice_move", map[string]string{"board_id": m.BoardID, "by": v.By})
 	case "voice_moved":
+		if !onCall {
+			break
+		}
 		// This account joined the call from another device: hang up here.
 		c.stopVoice()
 		c.callKeys.end()
+		if away {
+			c.closeLink(false)
+		}
 		c.emit("voice_moved", map[string]string{"board_id": m.BoardID})
 	case "roster_changed":
-		c.roster.changed()
+		if away {
+			l.roster.changed() // the call's server's member list
+		} else {
+			c.roster.changed()
+		}
 	}
 	return true
 }
@@ -226,7 +278,7 @@ func (c *Client) sendMuteState() {
 	if board == "" {
 		return
 	}
-	_ = c.writeJSON(map[string]interface{}{"type": "voice_mute_state", "board_id": board,
+	_ = c.writeVoiceJSON(map[string]interface{}{"type": "voice_mute_state", "board_id": board,
 		"muted": c.voiceMuted.Load(), "deafened": c.voiceDeafened.Load()})
 }
 
@@ -237,7 +289,7 @@ func (c *Client) SetSpeaking(speaking bool) {
 		return
 	}
 	go func() {
-		_ = c.writeJSON(map[string]interface{}{"type": "speaking", "board_id": board, "speaking": speaking})
+		_ = c.writeVoiceJSON(map[string]interface{}{"type": "speaking", "board_id": board, "speaking": speaking})
 	}()
 }
 
@@ -266,6 +318,13 @@ func (c *Client) JoinVoice(boardID, others string) error {
 	if !c.IsConnected() {
 		return errors.New("not connected")
 	}
+	// A call on another server (the link) ends first: one call at a time,
+	// and calls are joined on the server on screen (calllink.go).
+	if c.hasLink() {
+		c.stopVoice()
+		c.callKeys.end()
+		c.closeLink(true)
+	}
 	// join_voice first: it's what puts us in the server's list for the
 	// channel, which the renegotiation for everyone else reads.
 	if err := c.writeJSON(map[string]interface{}{"type": "join_voice", "board_id": boardID,
@@ -286,10 +345,15 @@ func (c *Client) ReconnectVoice(others string) error {
 	return c.startVoice(board, parseOthers(others), "reconnect")
 }
 
-// LeaveVoice hangs up.
+// LeaveVoice hangs up. A call on another server closes its connection
+// too (calllink.go): nothing else needs it.
 func (c *Client) LeaveVoice() {
 	c.stopVoice()
 	c.callKeys.end()
+	if c.hasLink() {
+		c.closeLink(true)
+		return
+	}
 	_ = c.writeJSON(map[string]string{"type": "leave_voice"})
 }
 
@@ -467,7 +531,7 @@ func (c *Client) startVoice(board string, others []string, reason string) error 
 	if others == nil {
 		others = []string{}
 	}
-	if err := c.writeJSON(map[string]interface{}{
+	if err := c.writeVoiceJSON(map[string]interface{}{
 		"type": "voice_offer", "board_id": board, "sdp": offer.SDP, "expected_others": others,
 	}); err != nil {
 		c.stopVoice()
@@ -559,7 +623,7 @@ func (c *Client) stopVoice() {
 }
 
 func (c *Client) sendVoiceCandidate(board string, init webrtc.ICECandidateInit) {
-	_ = c.writeJSON(map[string]interface{}{
+	_ = c.writeVoiceJSON(map[string]interface{}{
 		"type": "voice_ice", "board_id": board,
 		"candidate": init.Candidate, "sdp_mid": init.SDPMid, "sdp_mline_index": init.SDPMLineIndex,
 	})
@@ -638,7 +702,7 @@ func (c *Client) serverAddressCopy(candidate string) string {
 	if lanIP == nil || lanIP.To4() == nil || !lanIP.IsPrivate() {
 		return ""
 	}
-	u, err := url.Parse(normaliseHTTP(c.Domain()))
+	u, err := url.Parse(normaliseHTTP(c.voiceDomain())) // the call's server
 	if err != nil || u.Hostname() == "" {
 		return ""
 	}
@@ -688,7 +752,7 @@ func (c *Client) voiceRenegotiate(sdp string) {
 		log.Printf("voice: renegotiate set local: %v", err)
 		return
 	}
-	_ = c.writeJSON(map[string]string{"type": "voice_renegotiate_answer", "board_id": s.board, "sdp": answer.SDP})
+	_ = c.writeVoiceJSON(map[string]string{"type": "voice_renegotiate_answer", "board_id": s.board, "sdp": answer.SDP})
 }
 
 // readVoice reads one person's voice: drops late and duplicate packets,
