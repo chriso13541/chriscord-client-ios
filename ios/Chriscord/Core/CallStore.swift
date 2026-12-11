@@ -963,8 +963,10 @@ final class CallStore {
         /// Which server, and whether it's the call's while another's on screen.
         var domain: String?
         var away: Bool?
+        /// Which name is you on that server, by public key (newer servers).
+        var me: String?
         enum CodingKeys: String, CodingKey {
-            case channels, reconnecting, domain, away
+            case channels, reconnecting, domain, away, me
             case screenOn = "screen_on"
             case muteStates = "mute_states"
             case serverMuted = "server_muted"
@@ -1012,6 +1014,8 @@ final class CallStore {
             let isAway = s.away ?? false
             if !isAway, away != nil, same(s.domain, callDomain) { away = nil } // the call's server, on screen again
             let callSide = inCall && (isAway || away == nil)
+            // You in the call, by key (the server says which name is yours).
+            if callSide, let m = s.me, !m.isEmpty { callMe = m }
             let before = boardID.map { Set(callChannels[$0] ?? []) } ?? []
             // For the sounds: who's there counting people reconnecting (a
             // phone changing networks isn't leaving and joining), and who
@@ -1079,6 +1083,18 @@ final class CallStore {
             endLocal(sound: false)
             start(board)
             if let by = d["by"], !by.isEmpty { chat?.notice = "\(chat?.displayName(by) ?? by) moved you to \(board.name)" }
+        case "voice_move_away":
+            // Moved to another channel on the call's server while you're
+            // looking at another one: core's already joined it there.
+            guard inCall, let d = [String: String].decode(payload), let id = d["board_id"] else { return true }
+            boardID = id
+            boardName = d["board_name"] ?? boardName
+            connection = "connecting"
+            speaking = []
+            lastSpeaker = nil
+            if let w = watching { stopWatching(w, tellServer: false) }
+            let by = d["by"] ?? ""
+            chat?.notice = "\(by.isEmpty ? "A moderator" : by) moved you to \(boardName)\(callServerName.isEmpty ? "" : " on " + callServerName)"
         case "voice_restart":
             // The network changed under the call and its sound was going
             // out the old way (core/netwatch.go): rebuild it now rather than

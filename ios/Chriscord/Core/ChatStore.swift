@@ -963,19 +963,32 @@ final class ChatStore {
 
     /// Joins or rejoins a saved server (or a new address).
     func connect(to domain: String, serverKey: String = "") async throws {
+        try await open { try $0.c.connect(domain, serverKey: serverKey) }
+    }
+
+    func join(invite link: String) async throws {
+        try await open { try $0.c.joinInvite(link) }
+    }
+
+    /// Core is opening a server, and hasn't switched to it yet.
+    @ObservationIgnored private var switchPending = false
+
+    /// Make before break: the server on screen stays connected, and on
+    /// screen, while core signs in to the new one. Core switches over only
+    /// once it's connected ("switched" → serverSwitched); if it can't be
+    /// reached, nothing here changes.
+    private func open(_ work: @escaping @Sendable (Core) throws -> Void) async throws {
         connecting = true
         defer { connecting = false }
-        wantConnected = false
-        reconnectTask?.cancel()
-        connectedDomain = nil
-        resetServerState(keepCall: true) // a call stays up on its own connection
+        switchPending = true
         let core = self.core
         do {
-            try await background { try core.c.connect(domain, serverKey: serverKey) }
+            try await background { try work(core) }
         } catch {
-            call.syncWithCore()
+            switchPending = false
             throw error
         }
+        serverSwitched() // (if its event hasn't come yet)
         call.syncWithCore()
         wantConnected = true
         connectedDomain = core.c.domain()
@@ -991,33 +1004,16 @@ final class ChatStore {
         try await loadRooms()
     }
 
-    func join(invite link: String) async throws {
-        connecting = true
-        defer { connecting = false }
+    /// Core has the new server's connection and has let go of the old one
+    /// (keeping your call on it, if you were in one): clear the old server
+    /// now — the new one sends its members and voice channels right after.
+    private func serverSwitched() {
+        guard switchPending else { return }
+        switchPending = false
         wantConnected = false
         reconnectTask?.cancel()
         connectedDomain = nil
         resetServerState(keepCall: true) // a call stays up on its own connection
-        let core = self.core
-        do {
-            try await background { try core.c.joinInvite(link) }
-        } catch {
-            call.syncWithCore()
-            throw error
-        }
-        call.syncWithCore()
-        wantConnected = true
-        connectedDomain = core.c.domain()
-        username = core.c.username()
-        rememberServer()
-        loadMentionMute()
-        reloadServers()
-        refreshLook()
-        Task { await loadServerLook() }
-        Task { await loadRoles() }
-        Task { await loadEmojis() }
-        Task { await loadPlugins() }
-        try await loadRooms()
     }
 
     func serverInfo(_ address: String) async -> ServerInfo? {
@@ -1678,6 +1674,8 @@ final class ChatStore {
             resetServerState()
             connectedDomain = nil
             UserDefaults.standard.removeObject(forKey: placeKey("lastServer"))
+        case "switched":
+            serverSwitched()
         case "disconnected":
             // (Only the server on screen's: a call on another server has its own connection.)
             if call.inCall, call.away == nil { call.connection = "reconnecting" }

@@ -467,14 +467,10 @@ func (c *Client) connectLocked(domain, serverKey, invite string) error {
 	if c.takeBackLink(id, domain) {
 		return nil
 	}
-	c.mu.Lock()
-	prev := c.domain
-	c.mu.Unlock()
-	// Leaving the server on screen: a call on it stays up as the link,
-	// anything else is closed.
-	if !c.detachCall(domain) {
-		c.closeMain(false)
-	}
+	// Make before break: the server on screen stays connected (and usable)
+	// while the new one's signed in to and its connection opened; only then
+	// is it closed — or, with your call on it, kept as the link
+	// (calllink.go). A server that's offline costs nothing but the wait.
 
 	if !strings.Contains(domain, "://") {
 		resolved, err := c.ResolveServerAddress(domain)
@@ -584,6 +580,19 @@ func (c *Client) connectLocked(domain, serverKey, invite string) error {
 	if err != nil {
 		return fmt.Errorf("websocket failed: %w", err)
 	}
+
+	// ── The new server's connected: switch over ──
+	c.mu.Lock()
+	prev := c.domain
+	c.mu.Unlock()
+	// The server on screen goes now: a call on it stays up as the link,
+	// anything else is closed.
+	if !c.detachCall(domain) {
+		c.closeMain(false)
+	}
+	// Before the new connection's first message: Swift clears the old
+	// server's members and voice channels now.
+	c.emit("switched", map[string]string{"domain": domain})
 	c.attach(id, prev, domain, join.Token, join.Username, conn, nil)
 	return nil
 }
@@ -930,6 +939,12 @@ func (c *Client) dispatchFrom(conn *websocket.Conn, raw []byte) {
 	if l := c.linkFor(conn); l != nil {
 		c.dispatchLink(l, raw)
 		return
+	}
+	c.mu.Lock()
+	current := c.ws == conn
+	c.mu.Unlock()
+	if !current {
+		return // a server just switched away from: what it says now is nothing to the app
 	}
 	c.dispatch(raw)
 }

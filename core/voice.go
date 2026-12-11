@@ -120,6 +120,7 @@ type voiceMsg struct {
 	Deafened       bool                       `json:"deafened"`
 	Statuses       json.RawMessage            `json:"statuses"`
 	By             string                     `json:"by"`
+	Keys           map[string]string          `json:"keys"` // voice_state: each person in a call's public key
 }
 
 // handleVoice takes the server's voice messages (reader). true if it was one.
@@ -158,6 +159,9 @@ func (c *Client) handleVoice(kind string, m *serverMsg, raw []byte, l *callLink)
 			"mute_states": v.MuteStates, "server_muted": v.ServerMuted, "server_deafened": v.ServerDeafened,
 			"video_on": v.VideoOn, "screen_on": v.ScreenOn,
 			"domain": domain, "away": away,
+			// Which name is you there, by key: a name's only unique on one
+			// server, and a server keeps the name a key first joined with.
+			"keys": v.Keys, "me": c.meIn(v.Keys),
 		})
 	case "voice_e2ee":
 		if onCall {
@@ -233,6 +237,23 @@ func (c *Client) handleVoice(kind string, m *serverMsg, raw []byte, l *callLink)
 		}
 	}
 	return true
+}
+
+// meIn: which name in a voice_state's keys (username → public key) is this
+// account ("" if none, or the server's too old to send keys).
+func (c *Client) meIn(keys map[string]string) string {
+	c.mu.Lock()
+	id := c.id
+	c.mu.Unlock()
+	if id == nil {
+		return ""
+	}
+	for u, k := range keys {
+		if strings.EqualFold(k, id.idHex) {
+			return u
+		}
+	}
+	return ""
 }
 
 func speakingOf(raw []byte) bool {

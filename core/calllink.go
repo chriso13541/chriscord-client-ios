@@ -211,6 +211,7 @@ func (c *Client) takeBackLink(id *identity, domain string) bool {
 	c.mu.Unlock()
 	c.wsSeen.Store(l.seen.Load())
 	log.Printf("call: back on %s, the call's server — using the call's connection", l.domain)
+	c.emit("switched", map[string]string{"domain": l.domain}) // Swift clears the other server's members first
 
 	// What attach does for a new connection, except the reader (it's been
 	// running all along) and the call's keys (it's the same call).
@@ -331,9 +332,14 @@ func (c *Client) dispatchLink(l *callLink, raw []byte) {
 		c.endAwayCall("You were removed from " + c.serverLabel(l.domain) + ", so you left its call.")
 		return
 	case "voice_move":
-		// Moved to another channel there: the phone can't show that
-		// server's channels from here, so it hangs up and says where.
-		c.endAwayCall("You were moved to another voice channel on " + c.serverLabel(l.domain) + " — open it to join again.")
+		// A moderator moved us to another channel there: follow it over
+		// the link, as the app would with that server on screen.
+		var v struct {
+			BoardID string `json:"board_id"`
+			By      string `json:"by"`
+		}
+		_ = json.Unmarshal(raw, &v)
+		go c.followMoveAway(l, v.BoardID, v.By)
 		return
 	case "voice_state":
 		c.mu.Lock()
@@ -435,6 +441,50 @@ func (c *Client) redialLink(l *callLink) (*websocket.Conn, []byte, error) {
 		return nil, nil, errors.New("the server didn't take the session back")
 	}
 	return conn, first, nil
+}
+
+// followMoveAway: moved to another voice channel on the call's server while
+// it's off screen. The server has already taken us out of the old one: join
+// the new one over the link, and tell Swift where we are now
+// ("voice_move_away": board_id, board_name, by).
+func (c *Client) followMoveAway(l *callLink, board, by string) {
+	c.stopVoice()
+	c.callKeys.end()
+	if board == "" { // "moved" to nowhere: disconnected from voice
+		c.closeLink(false)
+		c.emit("voice_removed", map[string]string{"message": "You were disconnected from the call on " + c.serverLabel(l.domain) + "."})
+		return
+	}
+	if err := c.rejoinOnLink(l, board); err != nil {
+		log.Printf("call: following a move on %s: %v", l.domain, err)
+		c.endAwayCall("You were moved to another voice channel on " + c.serverLabel(l.domain) + ", but couldn't join it.")
+		return
+	}
+	c.emit("voice_move_away", map[string]string{"board_id": board, "board_name": c.linkBoardName(l, board), "by": by})
+}
+
+// linkBoardName: a channel's name on the call's server (its id if it can't
+// be found).
+func (c *Client) linkBoardName(l *callLink, boardID string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	base := normaliseHTTP(l.domain)
+	var rooms []room
+	if err := doReq(ctx, "GET", base+"/api/rooms", l.token, nil, &rooms); err != nil {
+		return boardID
+	}
+	for _, r := range rooms {
+		var bs []board
+		if doReq(ctx, "GET", base+"/api/rooms/"+url.PathEscape(r.ID)+"/boards", l.token, nil, &bs) != nil {
+			continue
+		}
+		for _, b := range bs {
+			if b.ID == boardID {
+				return b.Name
+			}
+		}
+	}
+	return boardID
 }
 
 // rejoinOnLink puts this phone back in board's call over the link's new
