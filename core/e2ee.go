@@ -479,16 +479,42 @@ func (e *e2eState) lockFor(board string) *sync.Mutex {
 }
 
 func (e *e2eState) sealFiles(boardID, text string, files []fileMeta) (string, error) {
+	id, gen, key, err := e.sendKey(boardID)
+	if err != nil {
+		return "", err
+	}
+	p := textPlain{U: e.c.Username(), T: text, A: files, RH: e.c.roster.head()}
+	signPlain(&p, boardID, gen, id)
+	return sealPlain(key, boardID, gen, p)
+}
+
+// sealPresence seals a status (presence.go) the way the desktop does: just
+// your name and the status, without the message signature and member-list
+// head. Statuses are padded to one size that, sealed, fits the server's
+// limit (4096); those extra fields would push it over, and the server
+// drops a status that's too big without a word.
+func (e *e2eState) sealPresence(text string) (string, error) {
+	_, gen, key, err := e.sendKey(presenceKeyID)
+	if err != nil {
+		return "", err
+	}
+	return sealPlain(key, presenceKeyID, gen, textPlain{U: e.c.Username(), T: text})
+}
+
+// sendKey: the key to seal with on boardID now — fetched fresh, and a new
+// generation made when there's none, someone lost access, or this account
+// hasn't been given the newest one.
+func (e *e2eState) sendKey(boardID string) (*identity, int, []byte, error) {
 	id := e.identity()
 	if id == nil {
-		return "", errors.New("not signed in")
+		return nil, 0, nil, errors.New("not signed in")
 	}
 	e.ensurePublished()
 	if why := e.c.roster.whyNoKeys(); why != "" {
-		return "", errors.New(noKeyNotice + why)
+		return nil, 0, nil, errors.New(noKeyNotice + why)
 	}
 	if !e.c.roster.allows(id.idHex, boardID) {
-		return "", errors.New(noKeyNotice + "the server's signed member list doesn't (yet) say who may read this channel — " +
+		return nil, 0, nil, errors.New(noKeyNotice + "the server's signed member list doesn't (yet) say who may read this channel — " +
 			"an approver has to approve it (Server info → Member list, on the desktop)")
 	}
 	l := e.lockFor(boardID)
@@ -497,7 +523,7 @@ func (e *e2eState) sealFiles(boardID, text string, files []fileMeta) (string, er
 	for attempt := 0; ; attempt++ {
 		bk, err := e.fetch(boardID) // fresh: whether someone just lost access matters
 		if err != nil {
-			return "", fmt.Errorf("%s%w", noKeyNotice, err)
+			return nil, 0, nil, fmt.Errorf("%s%w", noKeyNotice, err)
 		}
 		if bk.latest == 0 || bk.rotate || e.key(boardID, bk.latest) == nil || bk.classical[bk.latest] || e.c.roster.needsNewKey(boardID) {
 			// No key yet, someone lost access, the newest key hasn't been
@@ -508,16 +534,14 @@ func (e *e2eState) sealFiles(boardID, text string, files []fileMeta) (string, er
 				continue // someone else just made it: use theirs
 			}
 			if err != nil {
-				return "", fmt.Errorf("%s%w", noKeyNotice, err)
+				return nil, 0, nil, fmt.Errorf("%s%w", noKeyNotice, err)
 			}
 		}
 		e.mu.Lock()
 		gen := e.boards[boardID].latest
 		key := e.boards[boardID].keys[gen]
 		e.mu.Unlock()
-		p := textPlain{U: e.c.Username(), T: text, A: files, RH: e.c.roster.head()}
-		signPlain(&p, boardID, gen, id)
-		return sealPlain(key, boardID, gen, p)
+		return id, gen, key, nil
 	}
 }
 

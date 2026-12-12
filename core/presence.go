@@ -474,7 +474,7 @@ func (c *Client) publishPresence() {
 		p.P = strings.Repeat(" ", n)
 		data = presenceJSON(p)
 	}
-	blob, err := c.e2.seal(presenceKeyID, string(data))
+	blob, err := c.e2.sealPresence(string(data))
 	if err != nil || blob == "" {
 		return // no key yet: the next one tries again
 	}
