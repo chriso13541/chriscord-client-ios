@@ -347,19 +347,28 @@ struct CustomStatusLine: View {
     }
 }
 
-/// The desktop's status colours.
+/// The desktop's status badges: a green dot online, a green phone online
+/// on mobile only, a yellow moon away, a red dot do-not-disturb, grey
+/// offline.
 struct StatusDot: View {
     let status: String
     var size: CGFloat = 13
     var body: some View {
-        Circle()
-            .fill(color)
+        shape
             .frame(width: size, height: size)
+            .accessibilityElement()
             .accessibilityLabel(label)
+    }
+    @ViewBuilder private var shape: some View {
+        switch status {
+        case "mobile": PhoneGlyph().fill(color, style: FillStyle(eoFill: true))
+        case "idle": Circle().subtracting(MoonBite()).fill(color)
+        default: Circle().fill(color)
+        }
     }
     private var color: Color {
         switch status {
-        case "online": return Color(hex: "#43b581")
+        case "online", "mobile": return Color(hex: "#43b581")
         case "idle": return Color(hex: "#faa61a")
         case "dnd": return Color(hex: "#f04747")
         default: return Color(hex: "#80848e")
@@ -368,8 +377,31 @@ struct StatusDot: View {
     private var label: String {
         switch status {
         case "dnd": return "Do not disturb"
+        case "mobile": return "Online on mobile"
+        case "idle": return "Away"
         default: return status.capitalized
         }
+    }
+}
+
+/// The moon's missing part: the desktop's st-idle (a circle with a
+/// smaller one, up and to the left, taken out of it).
+private struct MoonBite: Shape {
+    func path(in r: CGRect) -> Path {
+        let d = r.width * 0.75
+        return Path(ellipseIn: CGRect(x: r.minX - d * 0.12, y: r.minY - d * 0.12, width: d, height: d))
+    }
+}
+
+/// A phone: its outline with the screen cut out (the desktop's st-mobile).
+private struct PhoneGlyph: Shape {
+    func path(in r: CGRect) -> Path {
+        let w = r.width, h = r.height
+        var p = Path()
+        p.addRoundedRect(in: CGRect(x: r.minX + w * 0.2, y: r.minY, width: w * 0.6, height: h),
+                         cornerSize: CGSize(width: w * 0.12, height: w * 0.12))
+        p.addRect(CGRect(x: r.minX + w * 0.31, y: r.minY + h * 0.13, width: w * 0.38, height: h * 0.63))
+        return p
     }
 }
 

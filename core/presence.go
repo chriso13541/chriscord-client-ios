@@ -8,11 +8,14 @@ package chriscord
 // them: away shown, invisible people left out, games and custom statuses
 // added.
 //
-// The phone doesn't send a status of its own yet. Other apps treat it the
-// way they treat an app from before encrypted statuses: online.
+// The phone sends its own too (publishPresence): online, on a phone ("m"),
+// and whether it's in a call — about once a minute while connected, so
+// the server sees the same as from a desktop. Apps show someone who's only
+// here on their phone with a phone instead of a dot.
 
 import (
 	"encoding/json"
+	"math/rand"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +28,11 @@ const (
 	// Someone who's just connected is held back this long, until their
 	// status arrives, so an invisible person doesn't flash up as online.
 	presenceNewGrace = 3 * time.Second
+	// How often this phone sends its status, and the size every one is
+	// padded to before sealing (the desktop's presence.go: all the same
+	// size, whatever's in them).
+	presenceEvery = 60 * time.Second
+	presencePadTo = 2800
 )
 
 // presencePlain is what's inside a status blob (the desktop's presence.go).
@@ -37,14 +45,19 @@ type presencePlain struct {
 	K string `json:"k,omitempty"` // when the custom status was set
 	V bool   `json:"v,omitempty"` // this device is in a call
 	W string `json:"w,omitempty"` // the window it's sharing in the call
+	M bool   `json:"m,omitempty"` // this device is a phone
+	P string `json:"p,omitempty"` // padding
 }
 
 type devicePresence struct {
 	status, game, since, custom, emoji, customAt, window string
-	inCall                                               bool
+	inCall, mobile                                       bool
 }
 
-type peerPresence struct{ status, game, since, custom, emoji, window string }
+type peerPresence struct {
+	status, game, since, custom, emoji, window string
+	mobile                                     bool // only here on a phone
+}
 
 type presenceState struct {
 	mu        sync.Mutex
@@ -68,6 +81,7 @@ func (c *Client) presenceReset() {
 	p.last = nil
 	p.encrypted = false
 	p.gen++
+	go c.presenceLoop(p.gen) // this phone's own status, for this connection
 	if p.jobs == nil {
 		p.jobs = make(chan func(), 256)
 		go func(jobs chan func()) {
@@ -226,7 +240,7 @@ func (c *Client) openPresence(user, device, blob string) bool {
 			p.peers[user] = map[string]devicePresence{}
 		}
 		p.peers[user][device] = devicePresence{status: pp.S, game: cleanName(pp.G), since: pp.T,
-			custom: cleanName(pp.C), emoji: cleanEmoji(pp.E), customAt: pp.K, inCall: pp.V, window: cleanName(pp.W)}
+			custom: cleanName(pp.C), emoji: cleanEmoji(pp.E), customAt: pp.K, inCall: pp.V, window: cleanName(pp.W), mobile: pp.M}
 	}
 	p.mu.Unlock()
 	return true
@@ -285,6 +299,15 @@ func mergeDevices(devs map[string]devicePresence) (peerPresence, bool) {
 	default:
 		out.status = "idle"
 	}
+	// A phone when every device that makes their status is one (the
+	// desktop's rule).
+	out.mobile = true
+	for _, d := range devs {
+		if d.status == out.status && !d.mobile {
+			out.mobile = false
+			break
+		}
+	}
 	out.game, out.since = best.game, best.since
 	if newestCustom != nil {
 		out.custom, out.emoji = newestCustom.custom, newestCustom.emoji
@@ -307,6 +330,7 @@ func (c *Client) emitUsers() {
 	statuses := map[string]string{}
 	activities := map[string]json.RawMessage{}
 	custom := map[string]map[string]string{}
+	mobile := []string{}
 	waiting := false
 	for _, u := range m.Online {
 		pp, known := mergeDevices(p.peers[u])
@@ -331,6 +355,9 @@ func (c *Client) emitUsers() {
 		}
 		online = append(online, u)
 		statuses[u] = pp.status
+		if pp.mobile {
+			mobile = append(mobile, u)
+		}
 		if pp.game != "" {
 			b, _ := json.Marshal(map[string]string{"name": pp.game, "since": pp.since})
 			activities[u] = b
@@ -340,7 +367,9 @@ func (c *Client) emitUsers() {
 		}
 	}
 	p.mu.Unlock()
-	c.emit("users", usersPayload(*m, online, statuses, activities, custom))
+	payload := usersPayload(*m, online, statuses, activities, custom)
+	payload["mobile"] = mobile
+	c.emit("users", payload)
 	if waiting {
 		time.AfterFunc(presenceNewGrace, func() {
 			c.presenceJob(func() {
@@ -402,4 +431,62 @@ func cleanEmoji(e string) string {
 		}
 	}
 	return e
+}
+
+// ── This phone's own status ───────────────────────────────────────────────
+
+// presenceLoop sends this phone's status for one connection (gen): soon
+// after it opens, then about once a minute, until the next connection.
+func (c *Client) presenceLoop(gen int) {
+	stale := func() bool {
+		c.pres.mu.Lock()
+		defer c.pres.mu.Unlock()
+		return c.pres.gen != gen
+	}
+	time.Sleep(2 * time.Second) // the member list (which says the server takes sealed statuses) comes first
+	for !stale() {
+		c.publishPresence()
+		// A little random, so it doesn't line up with anyone else's.
+		time.Sleep(presenceEvery + time.Duration(rand.Intn(5000))*time.Millisecond)
+	}
+}
+
+// publishPresence sends this phone's status, sealed with the server-wide
+// "@presence" key like the desktop's: online, on a phone, and whether it's
+// in a call here (not a call on another server — calllink.go: that one
+// hears nothing about it). Only to servers that take sealed statuses.
+func (c *Client) publishPresence() {
+	c.pres.mu.Lock()
+	enc := c.pres.encrypted
+	c.pres.mu.Unlock()
+	if !enc || !c.IsConnected() {
+		return
+	}
+	p := presencePlain{S: "online", M: true}
+	if !c.hasLink() && c.VoiceBoard() != "" {
+		p.V = true
+	}
+	data := presenceJSON(p)
+	// Padded so the sealed message is always the same size (measured as
+	// it'll be sealed: inside the message with your name).
+	outer, _ := json.Marshal(textPlain{U: c.Username(), T: string(data)})
+	if n := presencePadTo - len(outer); n > 0 {
+		p.P = strings.Repeat(" ", n)
+		data = presenceJSON(p)
+	}
+	blob, err := c.e2.seal(presenceKeyID, string(data))
+	if err != nil || blob == "" {
+		return // no key yet: the next one tries again
+	}
+	_ = c.writeJSON(map[string]interface{}{"type": "presence", "blob": blob})
+}
+
+// presenceJSON: the status as JSON, without HTML escaping (so the size is
+// predictable).
+func presenceJSON(p presencePlain) []byte {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(p)
+	return []byte(strings.TrimRight(b.String(), "\n"))
 }

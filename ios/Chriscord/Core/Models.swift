@@ -252,9 +252,11 @@ struct MembersInfo: Codable {
     var bots: [String]? = nil
     var activities: [String: Activity]? = nil
     var custom: [String: CustomStatus]? = nil
+    /// People who are only here on their phone (shown with a phone).
+    var mobile: [String]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case online, all, statuses, owner, nicknames, bots, activities, custom
+        case online, all, statuses, owner, nicknames, bots, activities, custom, mobile
         case globalNicknames = "global_nicknames"
     }
 }

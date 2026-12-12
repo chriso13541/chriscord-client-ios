@@ -602,10 +602,13 @@ final class ChatStore {
 
     func isOnline(_ user: String) -> Bool { members.online.contains(user) }
 
-    /// "online", "idle", "dnd" — or "offline".
+    /// "online", "mobile" (online, only on their phone), "idle", "dnd" —
+    /// or "offline".
     func status(_ user: String) -> String {
         guard isOnline(user) else { return "offline" }
-        return members.statuses?[user] ?? "online"
+        let s = members.statuses?[user] ?? "online"
+        if s == "online", members.mobile?.contains(user) == true { return "mobile" }
+        return s
     }
 
     // MARK: - Profile cards
