@@ -352,7 +352,11 @@ func (c *Client) JoinVoice(boardID, others string) error {
 		"muted": c.voiceMuted.Load(), "deafened": c.voiceDeafened.Load()}); err != nil {
 		return fmt.Errorf("joining: %w", err)
 	}
-	return c.startVoice(boardID, parseOthers(others), "join")
+	if err := c.startVoice(boardID, parseOthers(others), "join"); err != nil {
+		return err
+	}
+	go c.publishPresence() // "in a call" now, not at the next minute's status
+	return nil
 }
 
 // ReconnectVoice rebuilds the call's connection in place (after it
@@ -376,6 +380,7 @@ func (c *Client) LeaveVoice() {
 		return
 	}
 	_ = c.writeJSON(map[string]string{"type": "leave_voice"})
+	go c.publishPresence() // back to the phone icon now, not in a minute
 }
 
 // SendVoiceFrame sends one 20 ms Opus packet from the microphone (sealed

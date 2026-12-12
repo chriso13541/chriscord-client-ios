@@ -56,7 +56,7 @@ type devicePresence struct {
 
 type peerPresence struct {
 	status, game, since, custom, emoji, window string
-	mobile                                     bool // only here on a phone
+	mobile                                     bool // phone app open, not in a call
 }
 
 type presenceState struct {
@@ -299,15 +299,22 @@ func mergeDevices(devs map[string]devicePresence) (peerPresence, bool) {
 	default:
 		out.status = "idle"
 	}
-	// A phone when every device that makes their status is one (the
-	// desktop's rule).
-	out.mobile = true
+	// Shown as a phone while their phone app is open (one of the devices
+	// that makes their status is a phone), unless one of their devices is
+	// in a call: then the dot, like anyone at a computer. A call on another
+	// server doesn't count (that server's data stays there); the member
+	// list also checks who's in this server's voice channels, which shows
+	// a call the moment it starts.
+	phone, call := false, false
 	for _, d := range devs {
-		if d.status == out.status && !d.mobile {
-			out.mobile = false
-			break
+		if d.inCall {
+			call = true
+		}
+		if d.mobile && d.status == out.status {
+			phone = true
 		}
 	}
+	out.mobile = phone && !call
 	out.game, out.since = best.game, best.since
 	if newestCustom != nil {
 		out.custom, out.emoji = newestCustom.custom, newestCustom.emoji

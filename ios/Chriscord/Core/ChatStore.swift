@@ -602,13 +602,20 @@ final class ChatStore {
 
     func isOnline(_ user: String) -> Bool { members.online.contains(user) }
 
-    /// "online", "mobile" (online, only on their phone), "idle", "dnd" —
-    /// or "offline".
+    /// "online", "mobile" (online with their phone app open, and not in a
+    /// call), "idle", "dnd" — or "offline".
     func status(_ user: String) -> String {
         guard isOnline(user) else { return "offline" }
         let s = members.statuses?[user] ?? "online"
-        if s == "online", members.mobile?.contains(user) == true { return "mobile" }
+        if s == "online", members.mobile?.contains(user) == true, !inVoiceHere(user) { return "mobile" }
         return s
+    }
+
+    /// In one of this server's voice channels (the server on screen's: a
+    /// call on another server isn't shown here). Back to the dot the moment
+    /// they join, without waiting for their next status.
+    private func inVoiceHere(_ user: String) -> Bool {
+        call.channels.values.contains { $0.contains(user) }
     }
 
     // MARK: - Profile cards

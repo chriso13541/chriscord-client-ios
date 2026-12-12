@@ -361,7 +361,10 @@ struct StatusDot: View {
     }
     @ViewBuilder private var shape: some View {
         switch status {
+        // A little bigger than the dot, so the phone reads as one; the
+        // frame stays the dot's size so rows don't move.
         case "mobile": PhoneGlyph().fill(color, style: FillStyle(eoFill: true))
+            .frame(width: size * 1.45, height: size * 1.45)
         case "idle": Circle().subtracting(MoonBite()).fill(color)
         default: Circle().fill(color)
         }
@@ -393,14 +396,32 @@ private struct MoonBite: Shape {
     }
 }
 
-/// A phone: its outline with the screen cut out (the desktop's st-mobile).
+/// A phone: Material Symbols' "smartphone" (filled; the desktop's
+/// st-mobile), its screen cut out. Drawn from the icon's own path, in its
+/// 960-unit box.
 private struct PhoneGlyph: Shape {
     func path(in r: CGRect) -> Path {
-        let w = r.width, h = r.height
+        let k = min(r.width, r.height) / 960
+        let x0 = r.midX - 480 * k, y0 = r.midY - 480 * k
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x0 + x * k, y: y0 + (y + 960) * k) }
         var p = Path()
-        p.addRoundedRect(in: CGRect(x: r.minX + w * 0.2, y: r.minY, width: w * 0.6, height: h),
-                         cornerSize: CGSize(width: w * 0.12, height: w * 0.12))
-        p.addRect(CGRect(x: r.minX + w * 0.31, y: r.minY + h * 0.13, width: w * 0.38, height: h * 0.63))
+        // M280-40q-33 0-56.5-23.5T200-120v-720q0-33 23.5-56.5T280-920h400
+        // q33 0 56.5 23.5T760-840v720q0 33-23.5 56.5T680-40H280Z
+        p.move(to: pt(280, -40))
+        p.addQuadCurve(to: pt(223.5, -63.5), control: pt(247, -40))
+        p.addQuadCurve(to: pt(200, -120), control: pt(200, -87))
+        p.addLine(to: pt(200, -840))
+        p.addQuadCurve(to: pt(223.5, -896.5), control: pt(200, -873))
+        p.addQuadCurve(to: pt(280, -920), control: pt(247, -920))
+        p.addLine(to: pt(680, -920))
+        p.addQuadCurve(to: pt(736.5, -896.5), control: pt(713, -920))
+        p.addQuadCurve(to: pt(760, -840), control: pt(760, -873))
+        p.addLine(to: pt(760, -120))
+        p.addQuadCurve(to: pt(736.5, -63.5), control: pt(760, -87))
+        p.addQuadCurve(to: pt(680, -40), control: pt(713, -40))
+        p.closeSubpath()
+        // m0-200h400v-480H280v480Z — the screen
+        p.addRect(CGRect(origin: pt(280, -720), size: CGSize(width: 400 * k, height: 480 * k)))
         return p
     }
 }
