@@ -80,6 +80,10 @@ type Client struct {
 	// The call's server while the app shows a different one (calllink.go);
 	// nil when there's no call, or it's on ws.
 	link *callLink
+	// What the server on screen last said about who's here and who's in
+	// which call (calllink.go: shownState) — handed to the link when the
+	// app moves away with the call, so coming back shows it at once.
+	shown shownState
 
 	e2      *e2eState
 	files   fileRegistry
@@ -602,6 +606,7 @@ func (c *Client) connectLocked(domain, serverKey, invite string) error {
 func (c *Client) attach(id *identity, prev, domain, token, username string, conn *websocket.Conn, first []byte) {
 	c.mu.Lock()
 	c.domain, c.token, c.username, c.ws, c.current = domain, token, username, conn, ""
+	c.shown = shownState{} // filled from the new server's first messages
 	c.mu.Unlock()
 	c.e2.reset(domain + "|" + id.idHex) // the same server and account keeps its keys
 	c.hist.begin(domain, id)
@@ -946,6 +951,7 @@ func (c *Client) dispatchFrom(conn *websocket.Conn, raw []byte) {
 	if !current {
 		return // a server just switched away from: what it says now is nothing to the app
 	}
+	c.noteShown(raw) // (calllink.go)
 	c.dispatch(raw)
 }
 

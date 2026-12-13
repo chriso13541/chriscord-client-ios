@@ -60,6 +60,55 @@ type callLink struct {
 // Most status changes kept while away (the member list after them is resent).
 const maxKeptPresence = 500
 
+// shownState is the same three things for the server on screen, kept as
+// its messages arrive (noteShown). A server sends its member list and
+// voice channels when the connection opens, then only what changes — so a
+// link that started empty and heard nothing while away (nobody came or
+// went) had nothing to show on the way back: an empty member list and
+// empty voice channels, your own call included. Guarded by Client.mu.
+type shownState struct {
+	users      []byte
+	presence   [][]byte
+	voiceState []byte
+}
+
+// messageType: a server message's "type", without decoding the rest.
+func messageType(raw []byte) string {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &head) != nil {
+		return ""
+	}
+	return head.Type
+}
+
+// noteShown keeps a message from the server on screen if it's one to show
+// again later (see shownState).
+func (c *Client) noteShown(raw []byte) {
+	t := messageType(raw)
+	if t != "users" && t != "presence" && t != "presence_gone" && t != "voice_state" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	keep(&c.shown, t, raw)
+}
+
+// keep records one message in s (the caller holds Client.mu).
+func keep(s *shownState, t string, raw []byte) {
+	switch t {
+	case "users":
+		s.users, s.presence = raw, nil // the full list: what came before it is in it
+	case "presence", "presence_gone":
+		if len(s.presence) < maxKeptPresence {
+			s.presence = append(s.presence, raw)
+		}
+	case "voice_state":
+		s.voiceState = raw
+	}
+}
+
 // How long to keep trying to get the link back after it drops.
 var linkRetryWaits = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 
@@ -176,7 +225,10 @@ func (c *Client) detachCall(target string) bool {
 		c.mu.Unlock()
 		return false
 	}
-	l := &callLink{domain: c.domain, token: c.token, username: c.username, ws: c.ws, roster: rc}
+	l := &callLink{domain: c.domain, token: c.token, username: c.username, ws: c.ws, roster: rc,
+		// What it's shown so far: the link adds to it while away.
+		users: c.shown.users, presence: c.shown.presence, voiceState: c.shown.voiceState}
+	c.shown = shownState{} // the next server's own, from its first message
 	l.seen.Store(c.wsSeen.Load())
 	c.link = l
 	// Nothing on screen until the next server's connected: requests made
@@ -208,6 +260,9 @@ func (c *Client) takeBackLink(id *identity, domain string) bool {
 	c.link = nil
 	c.domain, c.token, c.username, c.ws, c.current = l.domain, l.token, l.username, l.ws, ""
 	users, presence, voiceState := l.users, l.presence, l.voiceState
+	// On screen again: what it's said is what's shown (and kept, for the
+	// next time the app moves away with the call).
+	c.shown = shownState{users: users, presence: presence, voiceState: voiceState}
 	c.mu.Unlock()
 	c.wsSeen.Store(l.seen.Load())
 	log.Printf("call: back on %s, the call's server — using the call's connection", l.domain)
@@ -309,23 +364,16 @@ func (c *Client) LeaveServer() {
 // dispatchLink handles one message from the call's server while it's off
 // screen: the call's own messages, and what to show again when it's back.
 func (c *Client) dispatchLink(l *callLink, raw []byte) {
-	var head struct {
-		Type string `json:"type"`
-	}
-	if json.Unmarshal(raw, &head) != nil {
+	t := messageType(raw)
+	if t == "" {
 		return
 	}
-	switch head.Type {
-	case "users":
+	switch t {
+	case "users", "presence", "presence_gone":
 		c.mu.Lock()
-		l.users, l.presence = raw, nil
-		c.mu.Unlock()
-		return
-	case "presence", "presence_gone":
-		c.mu.Lock()
-		if len(l.presence) < maxKeptPresence {
-			l.presence = append(l.presence, raw)
-		}
+		kept := shownState{users: l.users, presence: l.presence}
+		keep(&kept, t, raw)
+		l.users, l.presence = kept.users, kept.presence
 		c.mu.Unlock()
 		return
 	case "kicked":
@@ -348,12 +396,12 @@ func (c *Client) dispatchLink(l *callLink, raw []byte) {
 	}
 	var m serverMsg
 	if err := json.Unmarshal(raw, &m); err != nil {
-		if head.Type == "voice_e2ee" {
+		if t == "voice_e2ee" {
 			c.callKeys.handleMessage(raw)
 		}
 		return
 	}
-	c.handleVoice(head.Type, &m, raw, l)
+	c.handleVoice(t, &m, raw, l)
 }
 
 // serverLabel: a server as people know it (its saved name, else its address).
