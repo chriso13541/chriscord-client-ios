@@ -128,6 +128,131 @@ struct MediaViewer: View {
     }
 }
 
+/// Someone's profile picture full screen — long-press it on their profile
+/// card. The message viewer's look and handling: it zooms out of the
+/// picture, pinch or double-tap to zoom, tap for the bar, swipe down or ✕ to
+/// close, save to Photos or share. The full picture as they set it (the
+/// app's list sizes are only for showing small), and a GIF moves.
+struct PictureViewer: View {
+    let username: String
+    let namespace: Namespace.ID
+
+    @Environment(ChatStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: UIImage?
+    @State private var file: URL?
+    @State private var failed = false
+    @State private var chrome = true
+    @State private var zoomed = false
+    @State private var share: ShareItem?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            Group {
+                if let image {
+                    ZoomableImage(image: image, zoomed: $zoomed) { withAnimation(.easeOut(duration: 0.15)) { chrome.toggle() } }
+                } else if failed {
+                    IconLabel("Couldn't load this picture", icon: "warning").foregroundStyle(.white.opacity(0.7))
+                } else {
+                    Spinner(size: 28, color: .white)
+                }
+            }
+            .ignoresSafeArea()
+
+            if chrome { header.transition(.opacity) }
+        }
+        .overlay(alignment: .bottom) { NoticeBanner().padding(.bottom, 30) }
+        .statusBarHidden(!chrome)
+        .interactiveDismissDisabled(zoomed)
+        .navigationTransition(.zoom(sourceID: "pfp:\(username)", in: namespace))
+        .sheet(item: $share) { ActivityView(items: [$0.url]) }
+        .preferredColorScheme(.dark)
+        .task { await load() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            AvatarView(username: username, size: 34)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(store.displayName(username)).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Text("Profile picture").font(.caption).foregroundStyle(.white.opacity(0.6))
+            }
+            .lineLimit(1)
+            Spacer(minLength: 8)
+            HStack(spacing: 2) {
+                if file != nil {
+                    barButton("download", "Save to Photos") { Task { await save() } }
+                    barButton("share", "Share") { if let file { share = ShareItem(url: file) } }
+                }
+                barButton("close", "Close") { dismiss() }
+            }
+            .padding(3)
+            .background(Color.black.opacity(0.55), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.15), lineWidth: 1))
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 24)
+        .background(LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func barButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Icon(icon, size: 22).foregroundStyle(.white).frame(width: 40, height: 40)
+        }
+        .accessibilityLabel(label)
+    }
+
+    /// The picture as stored, into a temporary file (named so a save or
+    /// share keeps its type), then shown like a message's picture.
+    private func load() async {
+        let core = store.core
+        let user = username
+        let own = username == store.username
+        let url: URL? = await Task.detached(priority: .userInitiated) { () -> URL? in
+            var data = try? core.c.avatar(user)
+            if data == nil, own { data = core.c.ownAvatar() }
+            guard let data, !data.isEmpty else { return nil }
+            let safe = user.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(safe.isEmpty ? "profile" : safe)-picture.\(Self.fileExtension(data))")
+            do { try data.write(to: url, options: .atomic) } catch { return nil }
+            return url
+        }.value
+        guard let url else { failed = true; return }
+        file = url
+        image = await Task.detached {
+            Thumbnailer.animated(url, maxPixel: 1200) ?? Thumbnailer.downsample(url, maxPixel: 3000)
+        }.value
+        failed = image == nil
+    }
+
+    private func save() async {
+        guard let file else { return }
+        do {
+            try await MediaSaver.saveToPhotos(file, isVideo: false)
+            store.notice = "Picture saved to Photos"
+        } catch {
+            store.notice = "Couldn't save: \(error.localizedDescription)"
+        }
+    }
+
+    /// From the picture's first bytes (pictures can be PNG, JPEG, GIF,
+    /// WebP, BMP or AVIF: profile.go's pfpMime).
+    nonisolated static func fileExtension(_ d: Data) -> String {
+        let b = [UInt8](d.prefix(12))
+        func starts(_ p: [UInt8], at i: Int = 0) -> Bool { b.count >= i + p.count && Array(b[i..<i + p.count]) == p }
+        if starts([0x89, 0x50, 0x4E, 0x47]) { return "png" }
+        if starts([0xFF, 0xD8, 0xFF]) { return "jpg" }
+        if starts([0x47, 0x49, 0x46, 0x38]) { return "gif" }
+        if starts([0x52, 0x49, 0x46, 0x46]), starts([0x57, 0x45, 0x42, 0x50], at: 8) { return "webp" }
+        if starts([0x42, 0x4D]) { return "bmp" }
+        if starts([0x66, 0x74, 0x79, 0x70], at: 4) { return "avif" }
+        return "img"
+    }
+}
+
 enum MediaSaver {
     static func saveToPhotos(_ url: URL, isVideo: Bool) async throws {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)

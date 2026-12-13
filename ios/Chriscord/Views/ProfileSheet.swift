@@ -19,6 +19,9 @@ struct ProfileSheet: View {
     @State private var identity: MemberIdentity?
     @State private var claimSent = false
     @State private var claiming = false
+    /// Their picture, full screen (long-press it).
+    @State private var viewingPicture = false
+    @Namespace private var pictureNS
 
     private var p: Palette { store.palette }
     private var tint: Color? {
@@ -50,6 +53,23 @@ struct ProfileSheet: View {
         .presentationBackground(cardBackground)
         .presentationCornerRadius(24)
         .task(id: username) { await load() }
+        .fullScreenCover(isPresented: $viewingPicture) {
+            PictureViewer(username: username, namespace: pictureNS)
+        }
+    }
+
+    /// Long-press the picture: open it full screen, as a message's pictures
+    /// open (the desktop opens it with a click). Nothing for someone without
+    /// one — the coloured letter isn't a picture.
+    private func openPicture() {
+        Task {
+            let core = store.core
+            var has = await AvatarCache.shared.image(for: username, core: core) != nil
+            if !has, isOwn { has = core.c.ownAvatar() != nil }
+            guard has else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            viewingPicture = true
+        }
     }
 
     // MARK: Loading
@@ -105,15 +125,34 @@ struct ProfileSheet: View {
     private var avatar: some View {
         ZStack(alignment: .bottomTrailing) {
             AvatarView(username: username, size: 88, animated: true)
+                .matchedTransitionSource(id: "pfp:\(username)", in: pictureNS)
+                .contentShape(Circle())
+                .onLongPressGesture(minimumDuration: 0.35) { openPicture() }
+                .accessibilityAction(named: "View picture") { openPicture() }
                 .padding(6)
                 .background(cardBackground, in: Circle())
             StatusDot(status: ownStatus, size: 18)
                 .padding(4)
-                .background(cardBackground, in: Circle())
+                .background { cutout }
                 .offset(x: -4, y: -4)
         }
         .padding(.leading, 14)
         .padding(.top, -50)
+    }
+
+    /// The gap cut around the status in the picture's edge: a ring for the
+    /// dot, and for the phone a rounded rectangle that hugs it (the phone's
+    /// taller than the dot, so a ring would leave it sticking out).
+    @ViewBuilder private var cutout: some View {
+        if ownStatus == "mobile" {
+            // The phone's drawn 18 × 1.45 ≈ 26pt box, its body 560 / 960
+            // of that wide and 880 / 960 tall (≈ 15 × 24): 3pt round it.
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(cardBackground)
+                .frame(width: 21, height: 30)
+        } else {
+            Circle().fill(cardBackground)
+        }
     }
 
     // MARK: Details
