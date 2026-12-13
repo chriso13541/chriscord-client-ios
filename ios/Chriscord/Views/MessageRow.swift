@@ -51,7 +51,8 @@ struct MessageRow: View {
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     if showHeader { header }
-                    content
+                    // Attachments first, the text under them (as its caption,
+                    // as in most chat apps) — old messages too, as they're drawn.
                     ForEach(Array(media.enumerated()), id: \.offset) { i, att in
                         MediaThumb(attachment: att, namespace: mediaNS) { viewer = ViewerStart(index: i) }
                     }
@@ -64,6 +65,7 @@ struct MessageRow: View {
                             FileChip(attachment: att) { await open(att) }
                         }
                     }
+                    content
                     if let reactions = message.reactions, !reactions.isEmpty {
                         // Tap one: who reacted, and taking yours back.
                         ReactionsRow(reactions: reactions, me: store.username) { emoji in
