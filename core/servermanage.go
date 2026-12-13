@@ -1,4 +1,4 @@
-package core
+package chriscord
 
 // servermanage.go — Server Settings in the app (for members whose roles
 // have Manage Server or Manage Channels; chriscord-server manage.rs), and
