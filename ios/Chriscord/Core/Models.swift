@@ -217,9 +217,12 @@ struct ServerInfo: Codable {
     var description: String?
     /// Which program and commit it runs (nil: an older server that doesn't say).
     var build: ServerBuild?
+    /// When its icon last changed (0: it has none; nil: an older server).
+    var iconUpdatedAt: Int64?
     enum CodingKeys: String, CodingKey {
         case name, description, build
         case requiresKey = "requires_key"
+        case iconUpdatedAt = "icon_updated_at"
     }
 }
 

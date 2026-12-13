@@ -16,6 +16,8 @@ struct MessageRow: View {
     private var media: [Attachment] { message.attachments.filter(\.isMedia) }
     private var files: [Attachment] { message.attachments.filter { !$0.isMedia } }
     private var isOwn: Bool { message.username == store.username }
+    /// It @mentions you, or replies to you: tinted like the desktop's.
+    private var pingsMe: Bool { store.pingsMe(message) }
     private var p: Palette { store.palette }
 
     var body: some View {
@@ -80,9 +82,14 @@ struct MessageRow: View {
         .padding(.top, showHeader ? 12 : 2)
         .padding(.bottom, 2)
         .background(store.highlightID == message.id ? p.accent.opacity(0.22)
-                    : store.actionTarget?.id == message.id || pressing ? p.bgLight.opacity(0.55) : .clear)
+                    : store.actionTarget?.id == message.id || pressing ? p.bgLight.opacity(0.55)
+                    : pingsMe ? Color.ccYellow.opacity(0.08) : .clear)
         .overlay(alignment: .leading) {
-            if store.highlightID == message.id { Rectangle().fill(p.accent).frame(width: 3) } // the jumped-to message
+            if store.highlightID == message.id {
+                Rectangle().fill(p.accent).frame(width: 3) // the jumped-to message
+            } else if pingsMe {
+                Rectangle().fill(Color.ccYellow).frame(width: 2)
+            }
         }
         .scaleEffect(pressing ? 0.985 : 1)
         .animation(.spring(response: 0.25, dampingFraction: 0.75), value: pressing)

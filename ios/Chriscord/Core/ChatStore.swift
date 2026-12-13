@@ -351,6 +351,7 @@ final class ChatStore {
     // MARK: - Account
 
     func start() async {
+        startIconTimer()
         guard core.c.hasAccount() else { phase = .needsAccount; return }
         if let seed = Keychain.loadSeed() {
             let core = self.core
@@ -701,7 +702,7 @@ final class ChatStore {
     }
 
     /// The desktop's pingsMe: someone else @mentioned you, or replied to you.
-    private func pingsMe(_ m: Message) -> Bool {
+    func pingsMe(_ m: Message) -> Bool {
         guard !username.isEmpty, m.username != username else { return false }
         if let r = m.reply, r.username == username, !r.deleted { return true }
         guard m.content.contains("@") else { return false }
@@ -709,12 +710,15 @@ final class ChatStore {
         return m.content.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    /// Counts it on the channel; and unless they're muted here, a buzz and
-    /// a notice saying where.
-    private func noteMention(_ m: Message) {
-        mentionCounts[m.boardID, default: 0] += 1
+    /// Unless mentions are muted here: the mention sound and a buzz. In
+    /// another channel (`here` false), it's also counted on that channel,
+    /// with a notice saying where.
+    private func noteMention(_ m: Message, here: Bool) {
+        if !here { mentionCounts[m.boardID, default: 0] += 1 }
         guard !mentionsMuted else { return }
+        if call.inCall { call.engine.play("mention") } else { MentionSound.play() } // a call has the sound to itself
         UINotificationFeedbackGenerator().notificationOccurred(.success)
+        guard !here else { return }
         let channel = rooms.flatMap(\.boards).first { $0.id == m.boardID }?.name ?? "another channel"
         let replied = m.reply?.username == username && !(m.content.localizedCaseInsensitiveContains("@" + username))
         notice = "\(displayName(m.username)) \(replied ? "replied to you" : "mentioned you") in #\(channel)"
@@ -1494,8 +1498,35 @@ final class ChatStore {
     /// Called when the app comes back to the foreground: iOS kills sockets
     /// in the background, so reconnect and reload the open channel.
     func becameActive() {
+        // Servers you aren't on can't say their icon changed: ask them again
+        // on coming back to the app (if it's been a couple of minutes).
+        if Date().timeIntervalSince(iconsCheckedAt) > 2 * 60 { recheckServerIcons() }
         guard wantConnected, let domain = connectedDomain, !core.c.isConnected() else { return }
         reconnect(domain: domain)
+    }
+
+    /// When the server icons were last all re-checked.
+    @ObservationIgnored private var iconsCheckedAt = Date()
+    @ObservationIgnored private var iconTimer: Task<Void, Never>?
+
+    /// Every server's icon looked at again: the list and rail redraw theirs
+    /// (ServerIcon), each asking its server whether it changed.
+    func recheckServerIcons() {
+        iconsCheckedAt = Date()
+        ServerIconCache.shared.expireAll()
+        serverIconVersion += 1
+    }
+
+    /// While the app's open: every server's icon, every 10 minutes.
+    func startIconTimer() {
+        guard iconTimer == nil else { return }
+        iconTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(ServerIconCache.recheckAfter * 1_000_000_000))
+                guard let self, !Task.isCancelled else { return }
+                if UIApplication.shared.applicationState == .active { self.recheckServerIcons() }
+            }
+        }
     }
 
     /// The phone's network changed (NetworkMonitor). The Go core drops what
@@ -1629,8 +1660,12 @@ final class ChatStore {
             if changed { withAnimation(.easeOut(duration: 0.2)) { messages = out } }
         case "message":
             guard let m = Message.decode(payload) else { return }
-            // You, mentioned (or replied to) somewhere you aren't looking.
-            if m.boardID != activeBoard?.id, pingsMe(m) { noteMention(m) }
+            // You, mentioned (or replied to). Where you're looking, not
+            // again for one that's only being edited.
+            if pingsMe(m) {
+                let here = m.boardID == activeBoard?.id
+                if !(here && messages.contains(where: { $0.id == m.id })) { noteMention(m, here: here) }
+            }
             guard m.boardID == currentBoard?.id else { return }
             // Looking at older messages: a new one isn't next to them, so
             // it waits for "Jump to present" (unless it's one of ours being edited in place).

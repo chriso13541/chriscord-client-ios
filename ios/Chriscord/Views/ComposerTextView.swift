@@ -20,6 +20,10 @@ struct ComposerTextView: UIViewRepresentable {
     /// back to it as the channel list finished sliding in, bringing the
     /// keyboard back up after the swipe had put it away.)
     var canFocus = true
+    /// Where the caret is (UTF-16 offset), as it moves: for @mention suggestions.
+    var onCaret: ((Int) -> Void)? = nil
+    /// Put the caret here (UTF-16 offset) once the text's been set; reset to nil after.
+    var caretRequest: Binding<Int?>? = nil
     var onPasteImages: ([PastedImage]) -> Void
 
     func makeUIView(context: Context) -> PasteTextView {
@@ -47,6 +51,12 @@ struct ComposerTextView: UIViewRepresentable {
     func updateUIView(_ v: PasteTextView, context: Context) {
         context.coordinator.parent = self
         if v.text != text { v.text = text }
+        if let req = caretRequest?.wrappedValue {
+            let len = (v.text as NSString).length
+            v.selectedRange = NSRange(location: min(max(0, req), len), length: 0)
+            let binding = caretRequest
+            DispatchQueue.main.async { binding?.wrappedValue = nil }
+        }
         v.textColor = UIColor(textColor)
         v.tintColor = UIColor(tint)
         v.placeholderLabel.text = placeholder
@@ -89,7 +99,13 @@ struct ComposerTextView: UIViewRepresentable {
 
         func textViewDidChange(_ v: UITextView) {
             parent.text = v.text
+            parent.onCaret?(v.selectedRange.location)
             (v as? PasteTextView)?.placeholderLabel.isHidden = !v.text.isEmpty
+        }
+        func textViewDidChangeSelection(_ v: UITextView) {
+            // Also when the text's set from outside, mid-update: after it.
+            let at = v.selectedRange.location, report = parent.onCaret
+            DispatchQueue.main.async { report?(at) }
         }
         func textViewDidBeginEditing(_ v: UITextView) {
             lastFocused = true

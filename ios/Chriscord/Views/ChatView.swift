@@ -12,6 +12,9 @@ struct ChatView: View {
     @State private var replyingTo: Message?
     @State private var lastTypingSent = Date.distantPast
     @State private var composerFocused = false
+    /// Where the caret is in the message box, and where to put it next.
+    @State private var caret = 0
+    @State private var caretRequest: Int?
     /// Older messages only load once you've scrolled yourself — never on
     /// their own as the list lays out (that chain-loaded the whole history
     /// and froze the app).
@@ -391,6 +394,30 @@ struct ChatView: View {
 
     // MARK: Composer
 
+    /// "@" and the start of a name just before the caret: who to suggest.
+    /// `start` is where the "@" is (UTF-16 offset).
+    private var mentionQuery: (start: Int, query: String)? {
+        guard command == nil, composerFocused else { return nil }
+        let ns = draft as NSString
+        let before = ns.substring(to: min(caret, ns.length))
+        let b = before as NSString
+        guard let m = Self.mentionTyping.firstMatch(in: before, range: NSRange(location: 0, length: b.length)) else { return nil }
+        return (m.range(at: 2).location - 1, b.substring(with: m.range(at: 2)))
+    }
+    private static let mentionTyping = try! NSRegularExpression(pattern: "(^|[\\s(])@([^\\s@]{0,32})$")
+
+    /// Puts "@username " in place of what's been typed of it.
+    private func pickMention(_ user: String) {
+        guard let m = mentionQuery else { return }
+        let ns = draft as NSString
+        let end = min(caret, ns.length)
+        let insert = "@" + user + " "
+        draft = ns.replacingCharacters(in: NSRange(location: m.start, length: end - m.start), with: insert)
+        let at = m.start + (insert as NSString).length
+        caret = at
+        caretRequest = at
+    }
+
     /// The message box read as a plugin command ("/music play …"), if it is one.
     private var command: ParsedPluginCommand? {
         ParsedPluginCommand.parse(draft, plugins: store.plugins)
@@ -405,6 +432,12 @@ struct ChatView: View {
             if let command {
                 PluginSuggestView(parsed: command, draft: $draft, error: commandError)
                     .transition(.opacity)
+            } else if let m = mentionQuery {
+                let matches = store.mentionMatches(m.query)
+                if !matches.isEmpty {
+                    MentionSuggestView(query: m.query, matches: matches) { pickMention($0) }
+                        .transition(.opacity)
+                }
             }
             if !store.typingUsers.isEmpty {
                 Text(typingText)
@@ -446,7 +479,8 @@ struct ChatView: View {
                 ComposerTextView(text: $draft, focused: $composerFocused,
                                  placeholder: "Message #\(board.name)",
                                  textColor: store.palette.text, placeholderColor: store.palette.textMuted,
-                                 tint: store.palette.accent, canFocus: !covered) { store.attach(pasted: $0) }
+                                 tint: store.palette.accent, canFocus: !covered,
+                                 onCaret: { caret = $0 }, caretRequest: $caretRequest) { store.attach(pasted: $0) }
                     .padding(.leading, 14)
                     .padding(.trailing, 40)
                     .padding(.vertical, 9)

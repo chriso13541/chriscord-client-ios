@@ -170,6 +170,7 @@ struct MessageContentView: View {
     let content: String
     let edited: Bool
     @Environment(ChatStore.self) private var store
+    @Environment(\.openURL) private var openURL
     @State private var loadedTick = 0
 
     private var parts: [ContentPart] { ContentPart.parse(content) }
@@ -202,6 +203,15 @@ struct MessageContentView: View {
                     // Not selectable: holding a message opens its menu
                     // (which has Copy Text), not a text selection.
                     .id(loadedTick) // redraw once emoji pictures arrive
+                    // An @mention chip opens that person's profile; other
+                    // links go where they always did.
+                    .environment(\.openURL, OpenURLAction { url in
+                        let user = MentionLink.user(from: url)
+                        Task { @MainActor in
+                            if let user { store.profileRequest = user } else { openURL(url) }
+                        }
+                        return .handled
+                    })
             }
             ForEach(Array(stickers.enumerated()), id: \.offset) { _, s in
                 StickerView(id: s.1, name: s.0)
@@ -240,10 +250,10 @@ struct MessageContentView: View {
                 // A plugin command ("/music play …"): coloured as it was typed.
                 if n == 0, let c = ParsedPluginCommand.sentCommand(s, plugins: store.plugins) {
                     t = t + commandText(ns: c.ns, cmd: c.cmd)
-                    if !c.rest.isEmpty { t = t + Text(MessageRow.markdown(c.rest)) }
+                    if !c.rest.isEmpty { t = t + Text(store.styleMentions(MessageRow.markdown(c.rest))) }
                     continue
                 }
-                t = t + Text(MessageRow.markdown(s))
+                t = t + Text(store.styleMentions(MessageRow.markdown(s)))
             case .emoji(let n, let id):
                 if let img = EmojiImages.shared.inlineImage(id, height: 22) {
                     t = t + Text(Image(uiImage: img)).baselineOffset(-5)

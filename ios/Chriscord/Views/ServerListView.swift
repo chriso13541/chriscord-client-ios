@@ -150,7 +150,13 @@ struct ServerIcon: View {
 final class ServerIconCache {
     static let shared = ServerIconCache()
     private var memory: [String: UIImage] = [:]
-    private var refreshed: Set<String> = []
+    /// When each server was last asked whether its icon changed.
+    private var checkedAt: [String: Date] = [:]
+    /// The icon_updated_at of the icon on disk, per server (kept across launches).
+    private var versions: [String: Int64] = (UserDefaults.standard.dictionary(forKey: "serverIconVersions") as? [String: Int64]) ?? [:]
+    /// How long an icon goes unchecked while the app's open (ChatStore
+    /// also re-checks every server this often, and on coming back to the app).
+    static let recheckAfter: TimeInterval = 10 * 60
 
     private func file(_ domain: String) -> URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -159,22 +165,52 @@ final class ServerIconCache {
         return dir.appendingPathComponent(ChatStore.safeName(domain))
     }
 
-    /// The server changed its look: fetch its icon again next time.
-    func expire(_ domain: String) { refreshed.remove(domain) }
+    /// The server changed its look: ask it again next time.
+    func expire(_ domain: String) { checkedAt[domain] = nil }
+    /// Every server: ask each again next time (the ones you aren't on can't
+    /// say when their look changes).
+    func expireAll() { checkedAt.removeAll() }
 
     func icon(for domain: String, core: Core) async -> UIImage? {
         if memory[domain] == nil, let img = UIImage(contentsOfFile: file(domain).path) {
             memory[domain] = img
         }
-        if !refreshed.contains(domain) {
-            refreshed.insert(domain)
-            let path = file(domain)
+        if checkedAt[domain].map({ Date().timeIntervalSince($0) > Self.recheckAfter }) ?? true {
+            checkedAt[domain] = Date()
+            await refresh(domain, core: core)
+        }
+        return memory[domain]
+    }
+
+    /// Asks the server which icon it has (its /api/info, which is small),
+    /// and downloads it only if that's not the one on disk.
+    private func refresh(_ domain: String, core: Core) async {
+        let path = file(domain)
+        let json = try? await background { try goCall { core.c.serverInfo(domain, error: $0) } }
+        guard let json, let info = ServerInfo.decode(json) else { return } // unreachable: keep what we had
+        if let at = info.iconUpdatedAt {
+            if at == 0 { // it has none (any more)
+                memory[domain] = nil
+                try? FileManager.default.removeItem(at: path)
+                setVersion(domain, nil)
+                return
+            }
+            if at == versions[domain], memory[domain] != nil { return } // the one we have
             if let data = try? await background({ try core.c.serverIcon(domain) }), let img = UIImage(data: data) {
                 memory[domain] = img
                 try? data.write(to: path)
-            } // no icon, or unreachable right now: keep whatever we had
+                setVersion(domain, at)
+            }
+        } else if let data = try? await background({ try core.c.serverIcon(domain) }), let img = UIImage(data: data) {
+            // An older server that doesn't say: fetched each time, as before.
+            memory[domain] = img
+            try? data.write(to: path)
         }
-        return memory[domain]
+    }
+
+    private func setVersion(_ domain: String, _ at: Int64?) {
+        versions[domain] = at
+        UserDefaults.standard.set(versions, forKey: "serverIconVersions")
     }
 }
 
