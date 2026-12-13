@@ -231,6 +231,7 @@ struct ServerSheet: View {
     @Environment(ChatStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var confirmRemove = false
+    @State private var settings = false
 
     private var connected: Bool { store.connectedDomain?.lowercased() == server.domain.lowercased() }
 
@@ -260,6 +261,14 @@ struct ServerSheet: View {
                     }
                     .padding(14)
                     .background(p.bgMid, in: RoundedRectangle(cornerRadius: 12))
+                    if connected {
+                        if store.canManageServer {
+                            Button { settings = true } label: { IconLabel("Server Settings", icon: "settings") }
+                                .buttonStyle(.chriscord(.ghost, large: true, fill: true))
+                        }
+                        // Which version it runs, and whether it's official and current.
+                        ServerVersionCard(domain: server.domain)
+                    }
                     Button { confirmRemove = true } label: {
                         IconLabel("Remove from my list", icon: "delete")
                     }
@@ -274,6 +283,7 @@ struct ServerSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(p.bgDark)
         .presentationCornerRadius(24)
+        .sheet(isPresented: $settings) { ServerSettingsSheet() }
         .chriscordConfirm(isPresented: $confirmRemove, title: "Remove \(server.name)?",
                           message: connected ? "You'll leave it and it comes off this iPhone's list. You can add it again any time."
                                              : "It comes off this iPhone's list. You can add it again any time.",

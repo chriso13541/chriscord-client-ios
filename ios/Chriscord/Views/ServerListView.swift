@@ -132,7 +132,8 @@ struct ServerIcon: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .task(id: domain) { image = await ServerIconCache.shared.icon(for: domain, core: store.core) }
+        // (Again when the server says its look changed: a new icon.)
+        .task(id: "\(domain)#\(store.serverIconVersion)") { image = await ServerIconCache.shared.icon(for: domain, core: store.core) }
     }
 
     /// Like Discord's: the first letters of the first few words.
@@ -157,6 +158,9 @@ final class ServerIconCache {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent(ChatStore.safeName(domain))
     }
+
+    /// The server changed its look: fetch its icon again next time.
+    func expire(_ domain: String) { refreshed.remove(domain) }
 
     func icon(for domain: String, core: Core) async -> UIImage? {
         if memory[domain] == nil, let img = UIImage(contentsOfFile: file(domain).path) {

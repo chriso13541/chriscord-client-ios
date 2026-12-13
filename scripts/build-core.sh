@@ -12,6 +12,9 @@ if ! command -v gomobile >/dev/null; then
   gomobile init
 fi
 
+# The official chriscord-server history, built in (server version checks).
+sh "$ROOT/scripts/server-commits.sh"
+
 cd "$ROOT/core"
 # First run: pulls the deps and writes go.sum (tools.go keeps x/mobile listed).
 go get golang.org/x/mobile/bind

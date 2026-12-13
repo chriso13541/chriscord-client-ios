@@ -6,3 +6,6 @@ ios/Chriscord/Info.plist
 xcuserdata/
 DerivedData/
 .DS_Store
+
+# The official chriscord-server history, remade on every build (scripts/server-commits.sh)
+/core/servercommits/official.txt

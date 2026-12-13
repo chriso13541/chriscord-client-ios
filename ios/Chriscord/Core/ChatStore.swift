@@ -170,6 +170,11 @@ final class ChatStore {
     /// moderate whom; and whether the server has per-role permissions.
     var topRolePositions: [String: Double] = [:]
     var permsV2 = false
+    /// The server's permissions_version (5: Server Settings in the app).
+    var permsVersion = 0
+    /// Bumped when the connected server's look changes, so its icon is
+    /// fetched again (ServerIcon).
+    var serverIconVersion = 0
     var nameColors: [String: Color] = [:]
     /// Everyone's roles, most senior first (for their profile card).
     var userRoles: [String: [RoleTag]] = [:]
@@ -573,6 +578,7 @@ final class ChatStore {
         topRolePositions = tops
         let version = (d["permissions_version"] as? Double).map(Int.init) ?? 0
         permsV2 = version >= 2
+        permsVersion = version
         var perms = (d["my_permissions"] as? Double).map(Int.init) ?? Perm.defaults
         perms |= version < 2 ? Perm.legacyFree : (version < 3 ? Perm.listen : 0)
         if perms & Perm.admin != 0 { perms = Perm.all }
@@ -580,6 +586,39 @@ final class ChatStore {
     }
 
     func can(_ p: Int) -> Bool { myPermissions & p == p }
+
+    // MARK: - Server Settings (manage.rs)
+
+    /// Whether to offer Server Settings: Manage Server or Manage Channels,
+    /// on a server new enough to have them.
+    var canManageServer: Bool { permsVersion >= 5 && (can(Perm.manageServer) || can(Perm.manageChannels)) }
+
+    /// One request to the server's /api/manage/ endpoints; the JSON answer.
+    func manage(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
+        let core = self.core
+        let text = try body.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) } ?? ""
+        let json = try await background { try goCall { core.c.manageRequest(method, path: path, body: text, error: $0) } }
+        guard !json.isEmpty, let data = json.data(using: .utf8) else { return [:] }
+        return ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+    }
+
+    func manageUploadImage(_ kind: String, _ data: Data) async throws {
+        let core = self.core
+        try await background { try core.c.manageUploadImage(kind, data: data) }
+    }
+
+    func manageRemoveImage(_ kind: String) async throws {
+        let core = self.core
+        try await background { try core.c.manageRemoveImage(kind) }
+    }
+
+    /// How the server's commit compares with the official history built
+    /// into the app (no network).
+    func checkServerBuild(_ commit: String, date: String) async throws -> ServerBuildCheck? {
+        let core = self.core
+        let json = try await background { try goCall { core.c.checkServerBuild(commit, commitDate: date, error: $0) } }
+        return ServerBuildCheck.decode(json)
+    }
 
     /// Whether you're above them (the desktop's outranks): the owner is above
     /// everyone; otherwise your highest role has to be higher than theirs.
@@ -1145,6 +1184,7 @@ final class ChatStore {
         userRoles = [:]
         topRolePositions = [:]
         permsV2 = false
+        permsVersion = 0
         profileRequest = nil
         myPermissions = Perm.defaults
         customEmojis = [:]
@@ -1667,6 +1707,8 @@ final class ChatStore {
         case "roles":
             Task { await loadRoles() }
         case "server_updated":
+            if let d = connectedDomain { ServerIconCache.shared.expire(d) }
+            serverIconVersion += 1
             Task { await loadServerLook() }
         case "plugin":
             guard let ev = PluginEvent.decode(payload) else { return }
@@ -1730,7 +1772,9 @@ enum Perm {
     static let view = 1 << 11, history = 1 << 12, invite = 1 << 13, nick = 1 << 14, embed = 1 << 16
     static let speak = 1 << 17, video = 1 << 18, listen = 1 << 23
     static let muteMembers = 1 << 19, deafenMembers = 1 << 20, moveMembers = 1 << 21
-    static let all = (1 << 26) - 1
+    /// Server Settings in the app (chriscord-server manage.rs).
+    static let manageChannels = 1 << 22, manageServer = 1 << 26
+    static let all = (1 << 27) - 1
     static let defaults = send | attach | react | connect | pin | view | history | invite | nick | embed | speak | video | listen
     static let legacyFree = view | history | invite | nick | embed | speak | video | listen
 }

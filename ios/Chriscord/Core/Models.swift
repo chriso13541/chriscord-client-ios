@@ -215,9 +215,41 @@ struct ServerInfo: Codable {
     var name: String
     var requiresKey: Bool
     var description: String?
+    /// Which program and commit it runs (nil: an older server that doesn't say).
+    var build: ServerBuild?
     enum CodingKeys: String, CodingKey {
-        case name, description
+        case name, description, build
         case requiresKey = "requires_key"
+    }
+}
+
+/// What a server says it was built from (chriscord-server build_info.rs).
+struct ServerBuild: Codable, Equatable {
+    var name: String
+    var version: String
+    var commit: String
+    var commitDate: String
+    var modified: Bool
+    var repository: String
+    enum CodingKeys: String, CodingKey {
+        case name, version, commit, modified, repository
+        case commitDate = "commit_date"
+    }
+}
+
+/// How a server's commit compares with the official history built into
+/// the app (core/servermanage.go CheckServerBuild).
+struct ServerBuildCheck: Codable {
+    /// "current", "behind", "outdated", "unofficial", or "newer" (made after
+    /// the newest official commit this app knows about).
+    var status: String
+    var behind: Int
+    var latestDate: String?
+    var daysBehind: Int
+    enum CodingKeys: String, CodingKey {
+        case status, behind
+        case latestDate = "latest_date"
+        case daysBehind = "days_behind"
     }
 }
 
