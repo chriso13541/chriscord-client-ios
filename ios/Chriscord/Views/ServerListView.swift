@@ -150,13 +150,12 @@ struct ServerIcon: View {
 final class ServerIconCache {
     static let shared = ServerIconCache()
     private var memory: [String: UIImage] = [:]
-    /// When each server was last asked whether its icon changed.
-    private var checkedAt: [String: Date] = [:]
+    /// Servers asked whether their icon changed, this session. A server
+    /// is asked again when you open it, or when it says its look changed
+    /// (server_updated, server_icon) — not on a timer.
+    private var checked: Set<String> = []
     /// The icon_updated_at of the icon on disk, per server (kept across launches).
     private var versions: [String: Int64] = (UserDefaults.standard.dictionary(forKey: "serverIconVersions") as? [String: Int64]) ?? [:]
-    /// How long an icon goes unchecked while the app's open (ChatStore
-    /// also re-checks every server this often, and on coming back to the app).
-    static let recheckAfter: TimeInterval = 10 * 60
 
     private func file(_ domain: String) -> URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -165,18 +164,15 @@ final class ServerIconCache {
         return dir.appendingPathComponent(ChatStore.safeName(domain))
     }
 
-    /// The server changed its look: ask it again next time.
-    func expire(_ domain: String) { checkedAt[domain] = nil }
-    /// Every server: ask each again next time (the ones you aren't on can't
-    /// say when their look changes).
-    func expireAll() { checkedAt.removeAll() }
+    /// The server changed its look, or you've opened it: ask it again next time.
+    func expire(_ domain: String) { checked.remove(domain) }
 
     func icon(for domain: String, core: Core) async -> UIImage? {
         if memory[domain] == nil, let img = UIImage(contentsOfFile: file(domain).path) {
             memory[domain] = img
         }
-        if checkedAt[domain].map({ Date().timeIntervalSince($0) > Self.recheckAfter }) ?? true {
-            checkedAt[domain] = Date()
+        if !checked.contains(domain) {
+            checked.insert(domain)
             await refresh(domain, core: core)
         }
         return memory[domain]

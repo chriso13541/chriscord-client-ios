@@ -379,6 +379,13 @@ func (c *Client) dispatchLink(l *callLink, raw []byte) {
 	case "kicked":
 		c.endAwayCall("You were removed from " + c.serverLabel(l.domain) + ", so you left its call.")
 		return
+	case "server_updated":
+		// Its look changed while you're on another server: only its icon
+		// shows meanwhile (on the rail).
+		c.linkNotices.note(l.domain, "server", nil, func([]string) {
+			c.emit("server_icon", map[string]string{"domain": l.domain})
+		})
+		return
 	case "voice_move":
 		// A moderator moved us to another channel there: follow it over
 		// the link, as the app would with that server on screen.

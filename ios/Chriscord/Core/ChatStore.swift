@@ -101,6 +101,8 @@ final class ChatStore {
 
     /// Bumped when someone's picture changes, so AvatarView refetches it.
     var avatarVersions: [String: Int] = [:]
+    /// Bumped to refetch everyone's picture at once (after a flood: pfp_all).
+    var avatarEpoch = 0
 
     // The look (see Theme.swift). Like the desktop: on a server with its own
     // theme you see the server's, unless "Use my own theme" is on.
@@ -351,7 +353,6 @@ final class ChatStore {
     // MARK: - Account
 
     func start() async {
-        startIconTimer()
         guard core.c.hasAccount() else { phase = .needsAccount; return }
         if let seed = Keychain.loadSeed() {
             let core = self.core
@@ -1050,6 +1051,9 @@ final class ChatStore {
         loadMentionMute()
         reloadServers()
         refreshLook()
+        // Opening a server: whether its icon changed while you weren't on it.
+        if let d = connectedDomain { ServerIconCache.shared.expire(d) }
+        serverIconVersion += 1
         Task { await loadServerLook() }
         Task { await loadRoles() }
         Task { await loadEmojis() }
@@ -1498,36 +1502,10 @@ final class ChatStore {
     /// Called when the app comes back to the foreground: iOS kills sockets
     /// in the background, so reconnect and reload the open channel.
     func becameActive() {
-        // Servers you aren't on can't say their icon changed: ask them again
-        // on coming back to the app (if it's been a couple of minutes).
-        if Date().timeIntervalSince(iconsCheckedAt) > 2 * 60 { recheckServerIcons() }
         guard wantConnected, let domain = connectedDomain, !core.c.isConnected() else { return }
         reconnect(domain: domain)
     }
 
-    /// When the server icons were last all re-checked.
-    @ObservationIgnored private var iconsCheckedAt = Date()
-    @ObservationIgnored private var iconTimer: Task<Void, Never>?
-
-    /// Every server's icon looked at again: the list and rail redraw theirs
-    /// (ServerIcon), each asking its server whether it changed.
-    func recheckServerIcons() {
-        iconsCheckedAt = Date()
-        ServerIconCache.shared.expireAll()
-        serverIconVersion += 1
-    }
-
-    /// While the app's open: every server's icon, every 10 minutes.
-    func startIconTimer() {
-        guard iconTimer == nil else { return }
-        iconTimer = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(ServerIconCache.recheckAfter * 1_000_000_000))
-                guard let self, !Task.isCancelled else { return }
-                if UIApplication.shared.applicationState == .active { self.recheckServerIcons() }
-            }
-        }
-    }
 
     /// The phone's network changed (NetworkMonitor). The Go core drops what
     /// was made on the old one and checks the server connection; if it's
@@ -1742,9 +1720,27 @@ final class ChatStore {
         case "roles":
             Task { await loadRoles() }
         case "server_updated":
-            if let d = connectedDomain { ServerIconCache.shared.expire(d) }
-            serverIconVersion += 1
-            Task { await loadServerLook() }
+            // What changed (bundled and flood-limited in Go: notices.go).
+            // An icon alone is just the icon; anything else (or an older
+            // server that doesn't say) re-reads the rest of its look too.
+            let changed = ((payload.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["changed"] as? [String]) ?? []
+            if changed.isEmpty || changed.contains("icon") {
+                if let d = connectedDomain { ServerIconCache.shared.expire(d) }
+                serverIconVersion += 1
+            }
+            if changed.isEmpty || changed.contains(where: { $0 != "icon" }) {
+                Task { await loadServerLook() }
+            }
+        case "server_icon":
+            // The call's server, while you're on another: its icon on the rail.
+            if let d = [String: String].decode(payload)?["domain"] {
+                ServerIconCache.shared.expire(d)
+                serverIconVersion += 1
+            }
+        case "pfp_all":
+            // A flood of picture changes was ignored for a while: everyone's again.
+            AvatarCache.shared.clear()
+            avatarEpoch += 1
         case "plugin":
             guard let ev = PluginEvent.decode(payload) else { return }
             pluginEvent(ev)

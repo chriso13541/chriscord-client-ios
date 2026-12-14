@@ -43,11 +43,13 @@ import (
 //	denied        {"message"}
 //	kicked        {"banned","reason"}
 //	rooms         {}                    channel list changed: reload Rooms()
-//	pfp_updated   {"username"}          their picture changed: refetch it
+//	pfp_updated   {"username"}          their picture or card changed: refetch it
+//	pfp_all       {}                    after a flood of those was ignored: refetch everyone's
 //	reaction      {"id","board_id","emoji","username","on"}
 //	pin           {"id","board_id","pinned"}
 //	roles         {}                    roles/permissions changed: reload Roles()
-//	server_updated {}                   name/theme/banner changed: reload ServerInfo()
+//	server_updated {"domain","changed"} its look changed: "settings", "icon", "banner", "theme" (empty: anything)
+//	server_icon   {"domain"}            the call's server's look changed while you're on another: its icon
 //	emojis / stickers {}                the server's custom ones changed: reload them
 //	cloud_approval {"email","expires_in"} or {}  (during CloudSignIn)
 //	plugin        a plugin's answer, notice or update (plugins.go)
@@ -65,6 +67,12 @@ type EventHandler interface {
 // calllink.go) — never more than two.
 type Client struct {
 	dataDir string
+
+	// Server "something changed" notices (notices.go): the server on
+	// screen's, the call's server's, and pictures/cards on the one on screen.
+	serverNotices *noticeGate
+	linkNotices   *noticeGate
+	memberNotices *noticeGate
 
 	mu       sync.Mutex
 	writeMu  sync.Mutex
@@ -139,6 +147,15 @@ func NewClient(dataDir string) *Client {
 	pqIDDir, pqIDs = dataDir, nil // pinned ML-DSA keys (pqsign.go)
 	pqIDMu.Unlock()
 	c.e2 = newE2E(c)
+	// Server "something changed" notices, bundled and flood-limited
+	// (notices.go); after a flood's pause, one catch-up.
+	c.serverNotices = newServerNoticeGate(func(domain string) {
+		c.emit("server_updated", map[string]interface{}{"domain": domain, "changed": []string{}})
+	})
+	c.linkNotices = newServerNoticeGate(func(domain string) {
+		c.emit("server_icon", map[string]string{"domain": domain})
+	})
+	c.memberNotices = newMemberNoticeGate(func(string) { c.emit("pfp_all", struct{}{}) })
 	c.callKeys = newCallCrypto(c)
 	c.roster = newRosterClient(c)
 	c.lanes = newLaneClient(c)
@@ -865,6 +882,7 @@ type serverMsg struct {
 	Emoji           string                       `json:"emoji"`
 	On              bool                         `json:"on"`
 	Pinned          bool                         `json:"pinned"`
+	Changed         []string                     `json:"changed"` // server_updated: what changed (older servers: absent)
 }
 
 func (c *Client) reader(conn *websocket.Conn, first []byte) {
@@ -1020,7 +1038,12 @@ func (c *Client) dispatch(raw []byte) {
 		c.hist.pinned(m.BoardID, m.ID, m.Pinned)
 		c.emit("pin", map[string]interface{}{"id": m.ID, "board_id": m.BoardID, "pinned": m.Pinned})
 	case "server_updated":
-		c.emit("server_updated", struct{}{})
+		// What changed ("settings", "icon", "banner", "theme"; none from
+		// an older server: anything), a burst of them as one.
+		domain := c.Domain()
+		c.serverNotices.note(domain, "server", m.Changed, func(changed []string) {
+			c.emit("server_updated", map[string]interface{}{"domain": domain, "changed": changed})
+		})
 	case "emojis_updated":
 		c.emit("emojis", struct{}{})
 	case "stickers_updated":
@@ -1043,7 +1066,10 @@ func (c *Client) dispatch(raw []byte) {
 	case "profile_request":
 		c.uploadProfile()
 	case "pfp_updated", "profile_updated":
-		c.emit("pfp_updated", map[string]string{"username": m.Username})
+		domain, user := c.Domain(), m.Username
+		c.memberNotices.note(domain, m.Type+":"+user, nil, func([]string) {
+			c.emit("pfp_updated", map[string]string{"username": user})
+		})
 	case "kicked":
 		c.emit("kicked", map[string]interface{}{"banned": m.Banned, "reason": m.Reason})
 	}

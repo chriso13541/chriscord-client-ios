@@ -86,7 +86,7 @@ struct AvatarView: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .task(id: "\(username)#\(store.avatarVersions[username] ?? 0)") {
+        .task(id: "\(username)#\(store.avatarVersions[username] ?? 0)#\(store.avatarEpoch)") {
             image = await AvatarCache.shared.image(for: username, core: store.core)
             // Your own picture, even when not connected to a server.
             if image == nil, username == store.username, let data = store.core.c.ownAvatar() {
