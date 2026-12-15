@@ -50,10 +50,6 @@ struct ServerVersionCard: View {
                     .font(.caption)
                     .foregroundStyle(p.textMuted)
                     .padding(.leading, 30)
-                    Text("What the server reports about itself, checked against the official history this app came with.")
-                        .font(.caption2)
-                        .foregroundStyle(p.textMuted)
-                        .padding(.leading, 30)
                 }
             } else {
                 row("info", p.textMuted, "Version unknown",
