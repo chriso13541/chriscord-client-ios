@@ -2,22 +2,42 @@ import SwiftUI
 
 // Spoilers.swift — attachments sent as spoilers, as on the desktop: shown
 // blurred under a "SPOILER" pill until tapped. The first tap only uncovers
-// it (it doesn't also open or play it), and it stays uncovered while the
-// app's open (ChatStore.revealedSpoilers), including in the full-screen
-// viewer — where one not uncovered yet shows only its pill, nothing of it.
+// it (it doesn't also open or play it), and it stays uncovered for good,
+// as on Discord: remembered per server by the file's name on the server
+// (ChatStore.revealedSpoilers, kept across switches and launches),
+// including in the full-screen viewer — where one not uncovered yet shows
+// only its pill, nothing of it.
 //
 // Sending one: the eye on an attachment waiting in the message box (or
 // holding it) marks it (PendingChip in ChatView).
 
 extension Attachment {
     var isSpoiler: Bool { spoiler == true }
-    /// What uncovering it is remembered by.
-    var spoilerKey: String { id.flatMap { $0.isEmpty ? nil : $0 } ?? name }
 }
 
 extension ChatStore {
-    func isCovered(_ a: Attachment) -> Bool { a.isSpoiler && !revealedSpoilers.contains(a.spoilerKey) }
-    func reveal(_ a: Attachment) { revealedSpoilers.insert(a.spoilerKey) }
+    /// What uncovering it is remembered by: the server, and the file's name
+    /// there (an older core without it: its id, for this launch only).
+    func spoilerKey(_ a: Attachment) -> String {
+        let file = a.ref.flatMap { $0.isEmpty ? nil : $0 } ?? a.id.flatMap { $0.isEmpty ? nil : $0 } ?? a.name
+        return (connectedDomain ?? "").lowercased() + "|" + file
+    }
+
+    func isCovered(_ a: Attachment) -> Bool { a.isSpoiler && !revealedSpoilers.contains(spoilerKey(a)) }
+
+    func reveal(_ a: Attachment) {
+        let key = spoilerKey(a)
+        guard !revealedSpoilers.contains(key) else { return }
+        revealedSpoilers.insert(key)
+        // Kept in order, oldest first out past the limit.
+        var order = UserDefaults.standard.stringArray(forKey: "revealedSpoilers") ?? []
+        order.append(key)
+        if order.count > 5000 {
+            for old in order.prefix(order.count - 5000) { revealedSpoilers.remove(old) }
+            order.removeFirst(order.count - 5000)
+        }
+        UserDefaults.standard.set(order, forKey: "revealedSpoilers")
+    }
 }
 
 /// The "SPOILER" pill.

@@ -70,6 +70,8 @@ struct Attachment: Codable, Hashable {
     var height: Int?
     /// Sent as a spoiler: covered until tapped (Spoilers.swift).
     var spoiler: Bool?
+    /// The file's name on the server: the same every time (unlike `id`).
+    var ref: String?
 
     /// Height over width, from what the sender said.
     var sentShape: CGFloat? {

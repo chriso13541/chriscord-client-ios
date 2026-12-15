@@ -135,8 +135,9 @@ final class ChatStore {
     var justSwipedDrawer: Bool { Date().timeIntervalSince(drawerSwipedAt) < 0.35 }
     /// Asks that message's row to open its media viewer (from the menu).
     var openMediaRequest: String?
-    /// Spoiler attachments uncovered while the app's open (Spoilers.swift).
-    var revealedSpoilers: Set<String> = []
+    /// Spoiler attachments uncovered — for good, as on Discord: kept
+    /// across server switches and launches (Spoilers.swift).
+    var revealedSpoilers: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "revealedSpoilers") ?? [])
     /// Asks the server screen to open this channel (from a search result).
     var navigateRequest: Board?
     /// The channel the chat shows (it stays put while the drawer's open).

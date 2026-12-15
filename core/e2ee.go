@@ -26,6 +26,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -346,6 +347,9 @@ type attachment struct {
 	Width     int    `json:"width,omitempty"` // as shown, if the sender said
 	Height    int    `json:"height,omitempty"`
 	Spoiler   bool   `json:"spoiler,omitempty"` // covered until tapped
+	// The file's name on the server: the same for it every time (unlike
+	// ID), so the app can remember a spoiler was uncovered.
+	Ref string `json:"ref,omitempty"`
 }
 
 type replyPreview struct {
@@ -379,7 +383,7 @@ func (e *e2eState) open(w wireMessage) message {
 	}
 	if p != nil && len(p.A) > 0 {
 		for _, f := range p.A {
-			m.Attachments = append(m.Attachments, attachment{ID: e.c.registerFile(f), Name: f.Name, Mime: f.Mime, Size: f.Size, Encrypted: true, Missing: f.Missing, Width: f.W, Height: f.H, Spoiler: f.Spoiler})
+			m.Attachments = append(m.Attachments, attachment{ID: e.c.registerFile(f), Name: f.Name, Mime: f.Mime, Size: f.Size, Encrypted: true, Missing: f.Missing, Width: f.W, Height: f.H, Spoiler: f.Spoiler, Ref: path.Base(f.URL)})
 		}
 	} else {
 		for _, a := range w.Attachments {
