@@ -135,6 +135,8 @@ final class ChatStore {
     var justSwipedDrawer: Bool { Date().timeIntervalSince(drawerSwipedAt) < 0.35 }
     /// Asks that message's row to open its media viewer (from the menu).
     var openMediaRequest: String?
+    /// Spoiler attachments uncovered while the app's open (Spoilers.swift).
+    var revealedSpoilers: Set<String> = []
     /// Asks the server screen to open this channel (from a search result).
     var navigateRequest: Board?
     /// The channel the chat shows (it stays put while the drawer's open).
@@ -1277,8 +1279,14 @@ final class ChatStore {
         let core = self.core
         let boardID = board.id, reply = replyTo ?? ""
         let text = typedToTokens(text)
-        let ids = pending.filter { $0.state == .done }.map(\.id)
-        let json = (try? String(data: JSONEncoder().encode(ids), encoding: .utf8)) ?? "[]"
+        let ready = pending.filter { $0.state == .done }
+        let ids = ready.map(\.id)
+        // Each its upload id, or {"id", "spoiler": true} for a spoiler.
+        let list: [Any] = ready.map { p -> Any in
+            if p.spoiler { return ["id": p.id, "spoiler": true] as [String: Any] }
+            return p.id
+        }
+        let json = (try? JSONSerialization.data(withJSONObject: list)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         do {
             try await background { try core.c.sendMessage(boardID, text: text, replyTo: reply, uploadIDsJSON: json) }
             pending.removeAll { ids.contains($0.id) }
@@ -1439,6 +1447,11 @@ final class ChatStore {
                 update(id) { $0.state = .failed(error.localizedDescription) }
             }
         }
+    }
+
+    /// Marks an attachment waiting to go as a spoiler, or unmarks it.
+    func togglePendingSpoiler(_ p: PendingAttachment) {
+        update(p.id) { $0.spoiler.toggle() }
     }
 
     func removePending(_ p: PendingAttachment) {

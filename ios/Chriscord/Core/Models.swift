@@ -68,6 +68,8 @@ struct Attachment: Codable, Hashable {
     /// from before don't): the chat keeps its space before it's loaded.
     var width: Int?
     var height: Int?
+    /// Sent as a spoiler: covered until tapped (Spoilers.swift).
+    var spoiler: Bool?
 
     /// Height over width, from what the sender said.
     var sentShape: CGFloat? {
@@ -462,6 +464,8 @@ struct PendingAttachment: Identifiable, Equatable {
     var thumbnail: UIImage?
     var progress: Double = 0
     var state: State = .preparing
+    /// To be sent as a spoiler (covered until tapped).
+    var spoiler = false
 
     static func thumbnail(_ asset: PHAsset) async -> UIImage? {
         let opts = PHImageRequestOptions()

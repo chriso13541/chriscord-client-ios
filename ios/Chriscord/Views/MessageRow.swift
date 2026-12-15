@@ -59,13 +59,19 @@ struct MessageRow: View {
                         MediaThumb(attachment: att, namespace: mediaNS) { viewer = ViewerStart(index: i) }
                     }
                     ForEach(files, id: \.self) { att in
-                        if TextFiles.isText(att) {
-                            TextFileCard(attachment: att) { await open(att) }
-                        } else if PdfFiles.isPdf(att) {
-                            PdfCard(attachment: att) { await open(att) }
-                        } else {
-                            FileChip(attachment: att) { await open(att) }
+                        Group {
+                            if TextFiles.isText(att) {
+                                TextFileCard(attachment: att) { await open(att) }
+                                    .spoilerCover(att)
+                            } else if PdfFiles.isPdf(att) {
+                                PdfCard(attachment: att) { await open(att) }
+                                    .spoilerCover(att)
+                            } else {
+                                FileChip(attachment: att) { await open(att) }
+                                    .spoilerCover(att, compact: true)
+                            }
                         }
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
                     content
                     if let reactions = message.reactions, !reactions.isEmpty {
@@ -226,11 +232,15 @@ private struct MediaThumb: View {
                     }
             }
         }
+        .spoilerCover(attachment) // blurred under its pill until tapped
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .matchedTransitionSource(id: attachment.id ?? "", in: namespace) { src in
             src.clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .onTapGesture {
+            // A spoiler: the first tap only uncovers it (its cover usually
+            // takes that tap itself).
+            if store.isCovered(attachment) { store.reveal(attachment); return }
             // A picture held back on mobile data: the first tap loads it.
             if held && !attachment.isVideo { allowed = true } else { onTap() }
         }

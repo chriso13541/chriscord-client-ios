@@ -326,14 +326,33 @@ func (c *Client) CancelUpload(uploadID string) {
 }
 
 // SendMessage sends a message with attachments uploaded by UploadFile.
-// uploadIDsJSON is a JSON array of their upload ids ("[]" for none); text
-// may be empty when there are attachments.
+// uploadIDsJSON is a JSON array of their upload ids ("[]" for none), each
+// either the id or {"id": …, "spoiler": true} for one shown covered until
+// tapped (as the desktop's spoilers); text may be empty when there are
+// attachments.
 func (c *Client) SendMessage(boardID, text, replyTo, uploadIDsJSON string) error {
-	var ids []string
+	var raw []json.RawMessage
 	if uploadIDsJSON != "" {
-		if err := json.Unmarshal([]byte(uploadIDsJSON), &ids); err != nil {
+		if err := json.Unmarshal([]byte(uploadIDsJSON), &raw); err != nil {
 			return errors.New("bad attachment list")
 		}
+	}
+	ids := make([]string, 0, len(raw))
+	spoiler := map[string]bool{}
+	for _, r := range raw {
+		var id string
+		if json.Unmarshal(r, &id) != nil {
+			var o struct {
+				ID      string `json:"id"`
+				Spoiler bool   `json:"spoiler"`
+			}
+			if json.Unmarshal(r, &o) != nil || o.ID == "" {
+				return errors.New("bad attachment list")
+			}
+			id = o.ID
+			spoiler[id] = o.Spoiler
+		}
+		ids = append(ids, id)
 	}
 	text = strings.TrimSpace(text)
 	var files []fileMeta
@@ -344,6 +363,7 @@ func (c *Client) SendMessage(boardID, text, replyTo, uploadIDsJSON string) error
 			c.uploads.mu.Unlock()
 			return errors.New("an attachment didn't finish uploading — attach it again")
 		}
+		m.Spoiler = spoiler[id]
 		files = append(files, m)
 	}
 	c.uploads.mu.Unlock()

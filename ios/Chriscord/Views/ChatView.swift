@@ -729,15 +729,27 @@ private struct PendingChip: View {
         ZStack(alignment: .topTrailing) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10).fill(store.palette.bgMid)
-                if let thumb = item.thumbnail {
-                    Image(uiImage: thumb).resizable().scaledToFill()
-                } else {
-                    VStack(spacing: 4) {
-                        Icon(item.isVideo ? "video_file" : "draft", size: 22)
-                        Text(item.name).font(.system(size: 9)).lineLimit(2).multilineTextAlignment(.center)
+                Group {
+                    if let thumb = item.thumbnail {
+                        Image(uiImage: thumb).resizable().scaledToFill()
+                    } else {
+                        VStack(spacing: 4) {
+                            Icon(item.isVideo ? "video_file" : "draft", size: 22)
+                            Text(item.name).font(.system(size: 9)).lineLimit(2).multilineTextAlignment(.center)
+                        }
+                        .foregroundStyle(store.palette.textMuted)
+                        .padding(4)
                     }
-                    .foregroundStyle(store.palette.textMuted)
-                    .padding(4)
+                }
+                .blur(radius: item.spoiler ? 10 : 0, opaque: item.thumbnail != nil) // marked as a spoiler: as it'll be seen
+                if item.spoiler && item.state == .done {
+                    Text("SPOILER")
+                        .font(.system(size: 8, weight: .bold))
+                        .kerning(0.3)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.55), in: Capsule())
                 }
                 switch item.state {
                 case .preparing:
@@ -764,6 +776,24 @@ private struct PendingChip: View {
             }
             .frame(width: 64, height: 64)
             .clipShape(RoundedRectangle(cornerRadius: 10))
+            // Spoiler on/off: the eye (or holding it).
+            .overlay(alignment: .bottomLeading) {
+                Button { store.togglePendingSpoiler(item) } label: {
+                    Icon(item.spoiler ? "visibility_off" : "visibility", size: 12)
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(item.spoiler ? store.palette.accent : Color.black.opacity(0.6), in: Circle())
+                }
+                .padding(3)
+                .accessibilityLabel(item.spoiler ? "Spoiler on" : "Spoiler off")
+                .accessibilityHint(item.spoiler ? "Sends it uncovered" : "Sends it covered until tapped")
+            }
+            .contextMenu {
+                Button { store.togglePendingSpoiler(item) } label: {
+                    Label(item.spoiler ? "Remove Spoiler" : "Mark as Spoiler", systemImage: item.spoiler ? "eye" : "eye.slash")
+                }
+                Button(role: .destructive, action: remove) { Label("Remove", systemImage: "trash") }
+            }
 
             Button(action: remove) {
                 Icon("close", size: 14)

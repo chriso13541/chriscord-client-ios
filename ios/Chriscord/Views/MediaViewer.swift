@@ -31,7 +31,9 @@ struct MediaViewer: View {
             TabView(selection: $index) {
                 ForEach(Array(items.enumerated()), id: \.offset) { i, att in
                     Group {
-                        if att.isVideo {
+                        if store.isCovered(att) {
+                            SpoilerPage(attachment: att) // swiped to one not uncovered yet
+                        } else if att.isVideo {
                             VideoPage(attachment: att, isCurrent: i == index)
                         } else {
                             ImagePage(attachment: att, zoomed: $zoomed) { withAnimation(.easeOut(duration: 0.15)) { chrome.toggle() } }
